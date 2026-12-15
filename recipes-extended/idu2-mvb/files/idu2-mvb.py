@@ -53,6 +53,10 @@ schreibt der Dienst nicht (Meldung beim Verbinden). Die Signalliste
 (/usr/share/idu2-mvb/mvb-signale.tsv) erzeugt mvbtrak2tsv.py beim Bauen
 aus der Busbeschreibung; fehlt sie, laeuft der Dienst ohne Prozessdaten.
 
+UNSIGNED64 (NC-XTimeDate von DIA1): ganzer Wert in <Name> und, fuer die
+Applikation, in <Name>_ArrByte0. Byte-Reihenfolge big-endian wie am MVB,
+ausser die Zeile hat Endianness LITTLE (beim Verbinden gelesen).
+
 Senden aus der Datenbank: Die Applikation schreibt den Rohwert eines
 gesendeten Signals in dessen Zeile von icn_datafields, Spalte Value (Texte
 als Einzelbytes <Name>_ArrByteN):
@@ -840,7 +844,9 @@ def signale_laden(pfad, rolle):
     Texte (datentyp string, AR_CHAR8_n und ARn) zusaetzlich je Byte als
     eigenes Signal <Name>_ArrByte<i> (uint8, Byte byte+i) - so wie sie
     icn_datafields des Applikationsingenieurs fuehrt; nur diese Bytes
-    stehen dort, der Text selbst nicht."""
+    stehen dort, der Text selbst nicht. Gelesene uint64 (NC-XTimeDate,
+    frueher AR8) zusaetzlich als <Name>_ArrByte0 mit dem ganzen Wert - so
+    liest ihn die Applikation."""
     out = []
     with open(pfad, encoding="utf-8") as f:
         for zeile in f:
@@ -868,10 +874,22 @@ def signale_laden(pfad, rolle):
                     out.append(dict(s, name="%s_ArrByte%d" % (name, i),
                                     datentyp="uint8", byte=s["byte"] + i,
                                     bit=0, bytes=1, faktor=1.0, einheit=""))
+            elif datentyp == "uint64" and richtung == "lesen":
+                # frueher AR8 (Einzelbytes); die Applikation liest den
+                # ganzen Wert unter <Name>_ArrByte0 (NC-XTimeDate)
+                out.append(dict(s, name="%s_ArrByte0" % name))
     return out
 
 
-GANZZAHL = {"uint8": "B", "uint16": "H", "uint32": "I", "int16": "h"}
+GANZZAHL = {"uint8": "B", "uint16": "H", "uint32": "I", "uint64": "Q",
+            "int16": "h"}
+
+
+def ordnung(s):
+    """Byte-Reihenfolge eines Signals fuer struct: ">" (big-endian, MVB)
+    oder "<", wenn icn_datafields.Endianness LITTLE sagt (PdDb.abgleichen
+    traegt es ein, z. B. NC-XTimeDate von DIA1)."""
+    return "<" if s.get("endian") == "little" else ">"
 
 
 def pd_wert(s, daten):
@@ -895,7 +913,8 @@ def pd_wert(s, daten):
     if len(roh) < s["bytes"]:
         return None
     if dt in GANZZAHL:
-        return struct.unpack(">" + GANZZAHL[dt], roh)[0], None, None, roh.hex(" ")
+        return (struct.unpack(ordnung(s) + GANZZAHL[dt], roh)[0], None, None,
+                roh.hex(" "))
     if dt == "float":
         return (struct.unpack(">h", roh)[0] * s["faktor"], None, None,
                 roh.hex(" "))
@@ -913,8 +932,9 @@ def pd_wert(s, daten):
 
 def value_text(s, daten):
     """Wert eines Signals fuer icn_datafields.Value: der Rohwert nach Type
-    des Applikationsingenieurs - BOOLEAN 0/1, UNSIGNED8/16/32 als ganze
-    Zahl, Analogwerte also roh (25/1024 % je Schritt). None, wenn der Port
+    des Applikationsingenieurs - BOOLEAN 0/1, UNSIGNED8/16/32/64 als ganze
+    Zahl, Analogwerte also roh (25/1024 % je Schritt). Byte-Reihenfolge
+    big-endian wie am MVB, ausser Endianness LITTLE (ordnung). None, wenn der Port
     zu kurz ist oder es dort keine Zeile dafuer gibt (ganze Texte: die
     stehen nur als Einzelbytes _ArrByteN)."""
     if s["datentyp"] == "string":
@@ -925,9 +945,9 @@ def value_text(s, daten):
         return str((daten[i] >> (s["bit"] % 8)) & 1) if i < len(daten) else None
     n = s["bytes"]
     roh = daten[b:b + n]
-    if n not in (1, 2, 4) or len(roh) < n:
+    if n not in (1, 2, 4, 8) or len(roh) < n:
         return None
-    return str(int.from_bytes(roh, "big"))
+    return str(int.from_bytes(roh, "little" if ordnung(s) == "<" else "big"))
 
 
 def wert_aus_value(s, text):
@@ -935,10 +955,13 @@ def wert_aus_value(s, text):
     Value. Wirft ValueError, wenn er keine ganze Zahl ist."""
     if text is None:
         raise ValueError("Value ist NULL")
-    z = float(str(text).strip())
-    if not z.is_integer():
-        raise ValueError("keine ganze Zahl")
-    z = int(z)
+    try:
+        z = int(str(text).strip())          # exakt, auch 64 Bit
+    except ValueError:
+        z = float(str(text).strip())
+        if not z.is_integer():
+            raise ValueError("keine ganze Zahl")
+        z = int(z)
     if s["datentyp"] in ("float", "int16"):     # roh als UNSIGNED16
         if not 0 <= z <= 0xFFFF:
             raise ValueError("UNSIGNED16: 0..65535")
@@ -1151,10 +1174,22 @@ class PdDb:
 
     def abgleichen(self):
         """Value aller Signale der Rolle, die in icn_datafields stehen:
-        bekannter Wert oder NULL."""
+        bekannter Wert oder NULL. Dabei die Byte-Reihenfolge aus Endianness
+        uebernehmen (LITTLE -> s["endian"], sonst big-endian wie am MVB);
+        der erste Wert eines solchen Signals kann noch big-endian gelesen
+        sein und wird mit der naechsten Aenderung richtig."""
         with self.db.cursor() as c:
-            c.execute("SELECT Name FROM icn_datafields")
-            da = {r[0] for r in c.fetchall()}
+            c.execute("SELECT Name, Endianness FROM icn_datafields")
+            reihe = {r[0]: str(r[1] or "").strip().upper() for r in c.fetchall()}
+            da = set(reihe)
+            for s in self.signale:
+                if reihe.get(s["name"], "").startswith("LITTLE"):
+                    if s.get("endian") != "little":
+                        log("%s: Endianness LITTLE laut icn_datafields"
+                            % s["name"])
+                    s["endian"] = "little"
+                else:
+                    s.pop("endian", None)
             werte = {s["name"]: self.werte.get(s["name"]) for s in self.signale
                      if s["name"] in da}
             if werte:
@@ -1373,7 +1408,7 @@ def pd_kodieren(s, wert, daten):
         return
     n = s["bytes"]
     if dt in GANZZAHL:
-        roh = struct.pack(">" + GANZZAHL[dt], int(wert))
+        roh = struct.pack(ordnung(s) + GANZZAHL[dt], int(wert))
     elif dt == "float":
         roh = struct.pack(">h", round(float(wert) / s["faktor"]))
     elif dt == "datetime":

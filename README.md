@@ -53,8 +53,11 @@ Enthält:
     Takt ihrer Zykluszeit gelesen (kein Interrupt, Polling, rund 300
     Lesungen/s). Die Werte stehen in der Tabelle des
     Applikationsingenieurs, `icn.icn_datafields.Value`, als Rohwert nach
-    seiner Spalte `Type` (BOOLEAN 0/1, UNSIGNED8/16/32 als ganze Zahl,
+    seiner Spalte `Type` (BOOLEAN 0/1, UNSIGNED8/16/32/64 als ganze Zahl,
     Analogwerte roh); Texte nur als Einzelbytes `<Name>_ArrByteN`.
+    Byte-Reihenfolge big-endian wie am MVB, außer die Zeile hat
+    `Endianness` `LITTLE` (`NC-XTimeDate`, UNSIGNED64; den ganzen Wert
+    bekommt zusätzlich `NC-XTimeDate_ArrByte0`, das liest die Applikation).
     Geschrieben werden geänderte Werte, gesammelt alle 20 ms
     (`icn_datafields` ist InnoDB, also auf der CFast). Die Signalliste
     entsteht beim Bauen aus `~/Embedded/private/mvb-trak.txt` (siehe

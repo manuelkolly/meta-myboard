@@ -44,6 +44,11 @@ Datentypen (Spalte datentyp), Werte big-endian wie am MVB:
     CARD16 WORD GANZOHNE  uint16     int       (GANZOHNE: ganzzahlig ohne
                                                 Vorzeichen)
     CARD32                uint32     int
+    UINT64                uint64     int       8 Byte (z. B. NC-XTimeDate von
+                                               DIA1, laut korrigierter
+                                               Busbeschreibung statt AR8);
+                                               Byte-Reihenfolge: Spalte
+                                               Endianness in icn_datafields
     INT16                 int16      int
     ANALOG BIFRACT800     float      float     int16 * 25/1024 in %
                                                ("1000 Hex = 100 %"); in
@@ -80,6 +85,7 @@ TYPEN = {
     "WORD":       ("uint16",    2, 1, ""),
     "GANZOHNE":   ("uint16",    2, 1, ""),
     "CARD32":     ("uint32",    4, 1, ""),
+    "UINT64":     ("uint64",    8, 1, ""),
     "INT16":      ("int16",     2, 1, ""),
     "ANALOG":     ("float",     2, ANALOG_FAKTOR, "%"),
     "BIFRACT800": ("float",     2, ANALOG_FAKTOR, "%"),
