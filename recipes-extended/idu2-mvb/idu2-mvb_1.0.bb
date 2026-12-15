@@ -8,7 +8,11 @@ die DDS-Abfrage an DIA1 aus. Eine udev-Regel startet den Dienst, sobald \
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
+# idu2-mvb.py ist nur der Startpunkt, der Code liegt im Paket idu2mvb/;
+# Beschreibung in README.md
 SRC_URI = "file://idu2-mvb.py \
+           file://idu2mvb \
+           file://README.md \
            file://idu2-mvb.service \
            file://42-idu2-mvb.rules \
            file://idu2-mvb.default \
@@ -52,6 +56,10 @@ do_compile() {
 do_install() {
     install -d ${D}${bindir}
     install -m 0755 ${S}/idu2-mvb.py ${D}${bindir}/idu2-mvb.py
+    install -d ${D}${nonarch_libdir}/idu2-mvb/idu2mvb
+    install -m 0644 ${S}/idu2mvb/*.py ${D}${nonarch_libdir}/idu2-mvb/idu2mvb/
+    install -d ${D}${datadir}/idu2-mvb
+    install -m 0644 ${S}/README.md ${D}${datadir}/idu2-mvb/README.md
 
     # Kein Enable ueber systemd: gestartet wird ueber die Geraete-Unit,
     # die 42-idu2-mvb.rules fuer /dev/mvblli0 anlegt
@@ -79,6 +87,7 @@ do_install() {
 FILES:${PN} += "${systemd_system_unitdir}/idu2-mvb.service \
                 ${nonarch_base_libdir}/udev/rules.d/42-idu2-mvb.rules \
                 ${datadir}/idu2-mvb \
+                ${nonarch_libdir}/idu2-mvb \
                "
 
 CONFFILES:${PN} = "${sysconfdir}/default/idu2-mvb \

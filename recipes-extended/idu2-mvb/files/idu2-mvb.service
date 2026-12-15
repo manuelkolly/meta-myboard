@@ -1,6 +1,6 @@
 [Unit]
 Description=IDU2 am MVB: Lebenszeichen und DDS-Abfrage
-Documentation=file:/usr/bin/idu2-mvb.py
+Documentation=file:/usr/share/idu2-mvb/README.md
 # Gestartet von 42-idu2-mvb.rules, sobald /dev/mvblli0 da ist;
 # verschwindet das Geraet (rmmod), endet auch der Dienst
 BindsTo=dev-mvblli0.device

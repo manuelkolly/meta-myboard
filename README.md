@@ -42,7 +42,9 @@ Enthält:
   höchstens 100 000 Zeilen), Anzeige unter `http://<pixy>/`.
 - **`recipes-extended/idu2-mvb`** — das Display am MVB, als IDU2 oder IDU1:
   Lebenszeichen, Prozessdaten, DDS-Abfrage an DIA1. Optionen in `OPTIONEN`
-  (`/etc/default/idu2-mvb`).
+  (`/etc/default/idu2-mvb`). Ausführliche Beschreibung, Socket-Befehle und
+  Aufbau des Codes (Paket `idu2mvb`, je Thema ein Modul):
+  [recipes-extended/idu2-mvb/files/README.md](recipes-extended/idu2-mvb/files/README.md).
   - Rolle: wählt die Applikation über `icn.display_id_selected.Display_ID`
     (238 = IDU1, 240 = IDU2, 0 = keine Vorgabe → `--rolle`, Vorgabe IDU2).
     idu2-mvb liest den Wert jede Sekunde, startet sich bei einer Änderung in

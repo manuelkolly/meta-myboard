@@ -1,0 +1,246 @@
+"""Steuerung ueber den Unix-Socket /run/idu2-mvb.sock (Oberflaechen,
+Werkzeuge): je Anfrage und Antwort eine JSON-Zeile.
+
+    {"befehl": "dds", "seite": N}  Seite N der DDS-Meldungen, schon
+                                   geholte aus dem Zwischenspeicher
+    {"befehl": "dds", "seite": 1, "neu": true}
+                           Seite 1 neu von DIA1 (auch ohne "seite");
+                           "anzahl" ueberschreibt --anzahl
+    {"befehl": "letzte"}   letztes Ergebnis, ohne neue Abfrage
+    {"befehl": "status"}   Rolle, Lebenszeichen, Frames, laufende Abfrage,
+                           Prozessdaten-Zaehler
+    {"befehl": "setzen", "signal": "IDU2-XScreenNum", "wert": 3}
+                           Source-Signal setzen; mit "dauer": S als Puls,
+                           danach wieder der vorige Wert
+    {"befehl": "quellen"}  aktuelle Werte aller Source-Signale
+    {"befehl": "softkeys"} Softkeys der Rolle in Gruppen, mit Zustand, und
+                           ihre Rueckmeldungen (Port 290)
+    {"befehl": "softkey", "signal": "IDU2-BTestSound"}
+                           Softkey druecken: Puls von --softkey-dauer s;
+                           nur Signale aus der Softkey-Liste. Vorher die
+                           Bildnummer, die FLG2N zu dem Softkey erwartet -
+                           war es eine andere, folgt der Puls nach
+                           "verzoegerung" s (Antwort)
+
+Jede Antwort hat "ok"; bei false steht der Grund in "fehler". Die Antwort
+auf "dds" kann spaeter kommen (wenn DIA1 geantwortet hat) - der Dienst
+haelt sich die Verbindung dafuer.
+"""
+
+import json
+import os
+import socket
+import time
+
+from .journal import log
+from .softkeys import softkey_liste
+
+
+def ganzzahl(v, lo, hi):
+    return isinstance(v, int) and lo <= v <= hi
+
+
+class Steuerung:
+    """Der Socket und seine Verbindungen; die Befehle greifen auf die Teile
+    des Dienstes zu (dienst.Dienst)."""
+
+    def __init__(self, pfad, dienst):
+        self.pfad = pfad
+        self.dienst = dienst
+        self.clients = {}           # socket -> Eingangspuffer
+        try:
+            os.unlink(pfad)
+        except FileNotFoundError:
+            pass
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(pfad)
+        os.chmod(pfad, 0o666)
+        self.srv.listen(4)
+        self.srv.setblocking(False)
+        self.befehle = {
+            "dds": self.befehl_dds,
+            "letzte": self.befehl_letzte,
+            "setzen": self.befehl_setzen,
+            "quellen": self.befehl_quellen,
+            "softkeys": self.befehl_softkeys,
+            "softkey": self.befehl_softkey,
+            "status": self.befehl_status,
+        }
+
+    # ---------------------------------------------------- Verbindungen
+
+    def sockets(self):
+        """Alles, worauf die Hauptschleife mit select() wartet."""
+        return [self.srv] + list(self.clients)
+
+    def bearbeiten(self, bereit):
+        """Lesbare Sockets aus select(): neue Verbindungen annehmen,
+        vollstaendige Zeilen als Anfragen ausfuehren. Andere Eintraege in
+        bereit (nicht von hier) bleiben unbeachtet."""
+        for s in bereit:
+            if s is self.srv:
+                self.annehmen()
+            elif s in self.clients:
+                self.lesen(s)
+
+    def annehmen(self):
+        try:
+            cl, _ = self.srv.accept()
+            cl.setblocking(False)
+            self.clients[cl] = b""
+        except OSError:
+            pass
+
+    def lesen(self, cl):
+        try:
+            data = cl.recv(4096)
+        except OSError:
+            data = b""
+        if not data:
+            self.trennen(cl)
+            return
+        self.clients[cl] += data
+        while cl in self.clients and b"\n" in self.clients[cl]:
+            zeile, self.clients[cl] = self.clients[cl].split(b"\n", 1)
+            if zeile.strip():
+                self.anfrage(cl, zeile.decode("utf-8", errors="replace"))
+
+    def trennen(self, cl):
+        self.clients.pop(cl, None)
+        cl.close()
+
+    def senden(self, cl, obj):
+        """Antwort an cl, wenn die Verbindung noch besteht (cl None: an
+        niemanden, z. B. Ergebnis eines Anrufs von DIA1)."""
+        if cl is None or cl not in self.clients:
+            return
+        try:
+            cl.sendall(json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                       + b"\n")
+        except OSError:
+            self.trennen(cl)
+
+    def fehler(self, cl, grund):
+        self.senden(cl, {"ok": False, "fehler": grund})
+
+    def schliessen(self):
+        for cl in list(self.clients):
+            cl.close()
+        self.srv.close()
+        try:
+            os.unlink(self.pfad)
+        except OSError:
+            pass
+
+    # ---------------------------------------------------------- Befehle
+
+    def anfrage(self, cl, zeile):
+        try:
+            req = json.loads(zeile)
+            befehl = req.get("befehl")
+        except (ValueError, AttributeError):
+            self.fehler(cl, "keine gueltige JSON-Anfrage")
+            return
+        ausfuehren = self.befehle.get(befehl)
+        if ausfuehren is None:
+            self.fehler(cl, "unbekannter Befehl")
+            return
+        ausfuehren(cl, req)
+
+    def befehl_dds(self, cl, req):
+        d = self.dienst
+        if d.dia.pending:
+            self.fehler(cl, "Abfrage laeuft bereits")
+            return
+        anzahl = req.get("anzahl", d.o["anzahl"])
+        seite = req.get("seite", 1)
+        # ohne Seitenangabe wie frueher: Seite 1 neu von DIA1
+        neu = bool(req.get("neu", "seite" not in req))
+        if not (ganzzahl(anzahl, 1, 255) and ganzzahl(seite, 1, 999)):
+            self.fehler(cl, "anzahl 1..255, seite 1..999")
+            return
+        try:
+            grund, erg = d.dia.seite_abrufen(cl, seite, anzahl, neu)
+            # Antworten von DIA1 im Takt der Abfrage abholen, nicht erst
+            # zum naechsten 64-ms-Termin
+            d.md_naechste = min(d.md_naechste,
+                                time.time() + d.o["md_takt_dds"])
+            if grund:
+                self.fehler(cl, grund)
+            elif erg:
+                self.senden(cl, erg)
+        except OSError as e:
+            d.dia.pending = None
+            self.fehler(cl, "Senden fehlgeschlagen: %s" % os.strerror(e.errno))
+
+    def befehl_letzte(self, cl, req):
+        self.senden(cl, self.dienst.dia.letzte
+                    or {"ok": False, "fehler": "noch keine DDS-Daten"})
+
+    def befehl_setzen(self, cl, req):
+        dauer = req.get("dauer")
+        if dauer is not None and not (isinstance(dauer, (int, float))
+                                      and 0 < dauer <= 3600):
+            self.fehler(cl, "dauer 0..3600 s")
+            return
+        grund = self.dienst.quellen.setzen(str(req.get("signal")),
+                                           req.get("wert"), dauer)
+        if grund:
+            self.fehler(cl, grund)
+        else:
+            self.senden(cl, {"ok": True})
+
+    def befehl_quellen(self, cl, req):
+        d = self.dienst
+        self.senden(cl, {"ok": True, "rolle": d.rolle,
+                         "signale": d.quellen.werte()})
+
+    def befehl_softkeys(self, cl, req):
+        d = self.dienst
+        gruppen, rueck = softkey_liste(d.quellen, d.pd, d.rolle)
+        self.senden(cl, {"ok": True, "rolle": d.rolle,
+                         "dauer": d.o["softkey_dauer"], "gruppen": gruppen,
+                         "rueckmeldungen": rueck})
+
+    def befehl_softkey(self, cl, req):
+        d = self.dienst
+        dauer = d.o["softkey_dauer"]
+        # nur Softkeys der Liste - die Oberflaeche setzt keine beliebigen
+        # Signale
+        name = str(req.get("signal"))
+        gruppen, _ = softkey_liste(d.quellen, d.pd, d.rolle)
+        if not any(t["signal"] == name for g in gruppen for t in g["tasten"]):
+            self.fehler(cl, "kein Softkey der Rolle %s: %s" % (d.rolle, name))
+            return
+        bild_vorher = d.quellen.bild() if d.quellen.bild_signal else None
+        grund, warten = d.quellen.mit_bild(name, 1, dauer)
+        if grund:
+            self.fehler(cl, grund)
+            return
+        bild = d.quellen.bild_fuer(name)
+        log("Softkey %s (%g s)%s" % (
+            name, dauer,
+            "" if bild is None else
+            ", Bildnummer %d%s" % (bild, "" if bild == bild_vorher else
+                                   " gesetzt")
+            + (", Puls in %.0f ms" % (warten * 1000) if warten else "")))
+        self.senden(cl, {"ok": True, "dauer": dauer, "bild": bild,
+                         "verzoegerung": round(warten, 3)})
+
+    def befehl_status(self, cl, req):
+        d = self.dienst
+        pd, pd_db, von_db = d.pd, d.pd_db, d.von_db
+        self.senden(cl, {
+            "ok": True, "rolle": d.rolle, "adresse": d.adresse,
+            "lebenszeichen": d.lebenszeichen,
+            "abfrage_laeuft": bool(d.dia.pending),
+            "frames_empfangen": d.dia.rx,
+            "frames_andere_geraete": d.dia.fremd,
+            "md_abholungen": d.md_abholungen,
+            "pd_ports": len(pd.faellig) if pd else 0,
+            "pd_lesungen": pd.lesungen if pd else 0,
+            "pd_geschrieben": pd_db.geschrieben if pd_db else 0,
+            "pd_zusammengefasst": pd_db.zusammengefasst if pd_db else 0,
+            "pd_nicht_geschrieben": pd_db.verworfen if pd_db else 0,
+            "app_abfragen": von_db.abfragen if von_db else 0,
+            "app_werte": von_db.gemeldet if von_db else 0})
