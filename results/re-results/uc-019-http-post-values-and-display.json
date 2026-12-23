@@ -1,0 +1,598 @@
+{
+  "schema_version": "1.0",
+  "id": "UC-019",
+  "title": "Receive values via HTTP POST and display current value and history",
+  "status": "draft",
+  "priority": "low",
+  "summary": "A sending device posts values line by line to /upload.php (one POST per value recommended); each non-empty line overwrites /var/www/localhost/data/latest.txt and is appended to stream.log (kept at 500 lines). A browser opening http://<pixy>/ (index.php) sees the current value and up to 40 history lines, refreshed every second via daten.php (JSON). The current value is taken from the newer of the streamd RAM file and the POST file; the history comes from icn.werte (streamd) if it has rows, otherwise from stream.log.",
+  "actors": [
+    {
+      "name": "External sending device (HTTP client)",
+      "type": "external",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:3-11"
+      ]
+    },
+    {
+      "name": "Browser user (network browser or on-device browser)",
+      "type": "human",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:3-8",
+        "README.md:40-42"
+      ]
+    },
+    {
+      "name": "Apache + php-fpm (PHP runs as user nobody)",
+      "type": "system",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/00-myboard.conf:22-34",
+        "recipes-httpd/myboard-web/files/myboard-web.tmpfiles:1-3"
+      ]
+    },
+    {
+      "name": "streamd (provider of RAM latest.txt and icn.werte, UC-018)",
+      "type": "system",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:24-41"
+      ]
+    }
+  ],
+  "trigger": {
+    "description": "(a) HTTP POST to /upload.php with value line(s) in the body; (b) browser requests / (index.php), which then polls /daten.php every second.",
+    "evidence": [
+      "recipes-httpd/myboard-web/files/upload.php:5-11",
+      "recipes-httpd/myboard-web/files/index.php:110-158",
+      "recipes-httpd/myboard-lamp/files/00-myboard.conf:28"
+    ]
+  },
+  "preconditions": [
+    {
+      "text": "myboard-web is installed; at boot tmpfiles creates /var/www/localhost/data (0775 nobody:www-data) and symlinks index.php, upload.php, daten.php from /usr/share/myboard-web into the Apache DocumentRoot /var/www/localhost/html.",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:65",
+        "recipes-httpd/myboard-web/myboard-web.bb:32-44",
+        "recipes-httpd/myboard-web/files/myboard-web.tmpfiles:1-12",
+        "recipes-httpd/myboard-lamp/files/00-myboard.conf:22-28"
+      ]
+    },
+    {
+      "text": "Apache forwards *.php to php-fpm on 127.0.0.1:9000.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/00-myboard.conf:30-34"
+      ]
+    },
+    {
+      "text": "For DB history: DB user 'nobody'@'localhost' (unix_socket) with SELECT on icn.*; PHP finds the socket /var/lib/mysql/mysql.sock.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:112-113",
+        "recipes-httpd/myboard-web/files/daten.php:17-19",
+        "recipes-httpd/myboard-lamp/files/php.ini:9-10"
+      ]
+    }
+  ],
+  "main_flow": [
+    {
+      "step": 1,
+      "actor": "External sending device",
+      "action": "POST /upload.php with body containing one or more lines (e.g. curl --data-binary 'Wert 12').",
+      "system_response": "upload.php checks method POST, ensures data directory exists, opens php://input.",
+      "components": [
+        "recipes-httpd/myboard-web/files/upload.php"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:5-11",
+        "recipes-httpd/myboard-web/files/upload.php:35-56"
+      ]
+    },
+    {
+      "step": 2,
+      "actor": "upload.php",
+      "action": "Read body in 8192-byte chunks, split at '\\n'; trim each line; skip empty lines.",
+      "system_response": "For each line: record '<Y-m-d H:i:s>\\t<line>\\n' (server time, Europe/Zurich) overwrites data/latest.txt and is appended to data/stream.log, both with LOCK_EX.",
+      "components": [
+        "recipes-httpd/myboard-web/files/upload.php:zeileSchreiben"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:58-94",
+        "recipes-httpd/myboard-lamp/files/php.ini:12-14"
+      ]
+    },
+    {
+      "step": 3,
+      "actor": "upload.php",
+      "action": "Store a remaining last line without trailing newline; then trim stream.log to the last 500 non-empty lines.",
+      "system_response": "Responds 'text/plain; charset=utf-8' with 'OK, <n> Zeile(n) uebernommen.'",
+      "components": [
+        "recipes-httpd/myboard-web/files/upload.php"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:97-112",
+        "recipes-httpd/myboard-web/files/upload.php:33"
+      ]
+    },
+    {
+      "step": 4,
+      "actor": "Browser user",
+      "action": "Opens http://<pixy>/ (index.php).",
+      "system_response": "Server renders the page once with current value, freshness status and history (same selection logic as daten.php); output is HTML-escaped.",
+      "components": [
+        "recipes-httpd/myboard-web/files/index.php"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:5-11",
+        "recipes-httpd/myboard-web/files/index.php:20-62",
+        "recipes-httpd/myboard-web/files/index.php:86-108"
+      ]
+    },
+    {
+      "step": 5,
+      "actor": "index.php (browser script)",
+      "action": "Every 1000 ms fetch daten.php (cache: no-store).",
+      "system_response": "daten.php returns JSON {wert, alter, verlauf} with Cache-Control: no-store.",
+      "components": [
+        "recipes-httpd/myboard-web/files/index.php:aktualisieren",
+        "recipes-httpd/myboard-web/files/daten.php"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:117-119",
+        "recipes-httpd/myboard-web/files/index.php:157-158",
+        "recipes-httpd/myboard-web/files/daten.php:13-15",
+        "recipes-httpd/myboard-web/files/daten.php:57-61"
+      ]
+    },
+    {
+      "step": 6,
+      "actor": "daten.php",
+      "action": "Select current-value file: /run/myboard-stream/latest.txt (streamd) if it exists and is not older than data/latest.txt (upload.php), otherwise data/latest.txt. wert = trimmed file content (timestamp TAB value); alter = seconds since file mtime (-1 if no file).",
+      "system_response": "Current value and age determined.",
+      "components": [
+        "recipes-httpd/myboard-web/files/daten.php"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:21-33",
+        "recipes-httpd/streamd/files/streamd.c:112",
+        "recipes-httpd/myboard-web/files/upload.php:65"
+      ]
+    },
+    {
+      "step": 7,
+      "actor": "daten.php",
+      "action": "Read history: connect to MariaDB as nobody via unix socket, SELECT the 40 newest rows of icn.werte (zeit with ms, wert); if none or DB fails, use the last 40 lines of stream.log reversed.",
+      "system_response": "verlauf = list of '<zeit>\\t<wert>' strings, newest first.",
+      "components": [
+        "recipes-httpd/myboard-web/files/daten.php"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:10-11",
+        "recipes-httpd/myboard-web/files/daten.php:35-55"
+      ]
+    },
+    {
+      "step": 8,
+      "actor": "index.php (browser script)",
+      "action": "Update value text; status 'zuletzt aktualisiert vor <alter> s' (green if <= 5 s, red with ' — Datenstrom steht?' if > 5 s, 'Noch keine Daten empfangen.' if empty); rebuild history table only if it changed.",
+      "system_response": "Page shows current value and history without full reload.",
+      "components": [
+        "recipes-httpd/myboard-web/files/index.php:aktualisieren"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:120-150"
+      ]
+    }
+  ],
+  "alternative_flows": [
+    {
+      "id": "A1",
+      "condition": "Sender keeps one HTTP connection open and streams continuously.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "php-fpm",
+          "action": "FPM passes the request to the script only when it is complete.",
+          "system_response": "No values are processed while the connection is open; continuous streams must use streamd (TCP 9100, UC-018).",
+          "components": [
+            "recipes-httpd/myboard-web/files/upload.php"
+          ],
+          "evidence": [
+            "recipes-httpd/myboard-web/files/upload.php:13-22",
+            "recipes-httpd/streamd/streamd.bb:5-7"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:13-18"
+      ]
+    },
+    {
+      "id": "A2",
+      "condition": "icn.werte contains rows (streamd has written values).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "daten.php / index.php",
+          "action": "History is taken from the DB only; stream.log (POST values) is ignored.",
+          "system_response": "Values received via upload.php appear as current value (if newer) but not in the displayed history.",
+          "components": [
+            "recipes-httpd/myboard-web/files/daten.php",
+            "recipes-httpd/myboard-web/files/index.php"
+          ],
+          "evidence": [
+            "recipes-httpd/myboard-web/files/daten.php:35-55",
+            "recipes-httpd/myboard-web/files/index.php:38-61"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:38-41"
+      ]
+    }
+  ],
+  "error_flows": [
+    {
+      "id": "E1",
+      "condition": "Request method is not POST on /upload.php.",
+      "handling": "HTTP 405 with 'Allow: POST' and text 'Nur POST wird angenommen.'",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:35-40"
+      ]
+    },
+    {
+      "id": "E2",
+      "condition": "Data directory missing and cannot be created, or php://input cannot be opened.",
+      "handling": "HTTP 500 with an explanatory text.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:42-56"
+      ]
+    },
+    {
+      "id": "E3",
+      "condition": "MariaDB not reachable or query fails in daten.php/index.php.",
+      "handling": "Exception caught silently; history falls back to stream.log (or stays empty).",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:47-55",
+        "recipes-httpd/myboard-web/files/index.php:53-61"
+      ]
+    },
+    {
+      "id": "E4",
+      "condition": "Browser cannot reach daten.php.",
+      "handling": "Status shows 'Verbindung zum Board unterbrochen' in red; polling continues.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:151-157"
+      ]
+    },
+    {
+      "id": "E5",
+      "condition": "No current-value file exists.",
+      "handling": "wert = '' and alter = -1; page shows 'Noch keine Daten empfangen.' and an empty history row.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:32-33",
+        "recipes-httpd/myboard-web/files/index.php:90-91",
+        "recipes-httpd/myboard-web/files/index.php:104-106",
+        "recipes-httpd/myboard-web/files/index.php:123-125"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "text": "After a POST, data/latest.txt holds the last received line with second-resolution timestamp and data/stream.log holds at most 500 lines (on the rootfs, not in MariaDB).",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:27-33",
+        "recipes-httpd/myboard-web/files/upload.php:102-109",
+        "recipes-httpd/myboard-web/files/myboard-web.tmpfiles:3"
+      ]
+    },
+    {
+      "text": "The browser shows the newest current value of both intake paths and a history of max 40 lines, updated each second.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:11",
+        "recipes-httpd/myboard-web/files/daten.php:25-31",
+        "recipes-httpd/myboard-web/files/index.php:157"
+      ]
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "Only HTTP POST is accepted for uploads; recommended usage is one POST per value, repeated periodically.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:5-11",
+        "recipes-httpd/myboard-web/files/upload.php:35-40"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "Each non-empty trimmed line is one value; a final line without newline is also accepted.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:61-64",
+        "recipes-httpd/myboard-web/files/upload.php:97-100"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "POST history (stream.log) is limited to 500 lines.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:33",
+        "recipes-httpd/myboard-web/files/upload.php:102-109"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "Current value = the more recently modified of streamd's latest.txt and upload.php's latest.txt (tie goes to streamd).",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:25-31",
+        "recipes-httpd/myboard-web/files/index.php:24-34"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "History source: MariaDB icn.werte has priority when it returns rows; otherwise stream.log. Display shows the 40 newest entries, newest first.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:35-55",
+        "recipes-httpd/myboard-web/files/index.php:14",
+        "recipes-httpd/myboard-web/files/index.php:38-41"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "A value is considered fresh if its file is at most 5 s old; otherwise the page warns that the stream may have stopped.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:89",
+        "recipes-httpd/myboard-web/files/index.php:127-130"
+      ]
+    }
+  ],
+  "data": [
+    {
+      "name": "/var/www/localhost/data/latest.txt and stream.log",
+      "store_or_interface": "DS-013",
+      "access": "read-write",
+      "fields": [
+        "timestamp (Y-m-d H:i:s)",
+        "value line"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:32",
+        "recipes-httpd/myboard-web/files/upload.php:48-49",
+        "recipes-httpd/myboard-web/files/upload.php:65-67",
+        "recipes-httpd/myboard-web/files/daten.php:21-23"
+      ]
+    },
+    {
+      "name": "/run/myboard-stream/latest.txt (written by streamd)",
+      "store_or_interface": "DS-013",
+      "access": "read",
+      "fields": [
+        "timestamp (ms)",
+        "value"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:21",
+        "recipes-httpd/streamd/files/streamd.c:64"
+      ]
+    },
+    {
+      "name": "icn.werte",
+      "store_or_interface": "DS-006",
+      "access": "read",
+      "fields": [
+        "id",
+        "zeit",
+        "wert"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:38-45",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:34-39"
+      ]
+    },
+    {
+      "name": "HTTP pages / upload.php / daten.php",
+      "store_or_interface": "IF-009",
+      "access": "read-write",
+      "fields": [
+        "POST body lines",
+        "JSON wert",
+        "JSON alter",
+        "JSON verlauf"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:51",
+        "recipes-httpd/myboard-web/files/daten.php:57-61"
+      ]
+    }
+  ],
+  "interfaces_used": [
+    "IF-009",
+    "IF-011",
+    "IF-021"
+  ],
+  "modules": [
+    "MOD-017",
+    "MOD-018",
+    "MOD-016"
+  ],
+  "related_ufs": [
+    "UF-020"
+  ],
+  "non_functional": [
+    {
+      "aspect": "Security",
+      "observation": "Upload and display pages require no authentication (Require all granted on the DocumentRoot); any network client can inject values. Output is HTML-escaped (htmlspecialchars server side, textContent client side). DB access is read-only as nobody.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/00-myboard.conf:23-27",
+        "recipes-httpd/myboard-web/files/index.php:88",
+        "recipes-httpd/myboard-web/files/index.php:102",
+        "recipes-httpd/myboard-web/files/index.php:146",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:112-113"
+      ]
+    },
+    {
+      "aspect": "Flash wear / storage",
+      "observation": "Every POSTed line writes latest.txt and stream.log on /var/www/localhost/data (rootfs) and each request rewrites stream.log when above 500 lines; unlike streamd, which keeps latest.txt in RAM.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:66-67",
+        "recipes-httpd/myboard-web/files/upload.php:103-108",
+        "recipes-httpd/streamd/files/streamd.service:23-26"
+      ]
+    },
+    {
+      "aspect": "Consistency",
+      "observation": "stream.log trimming reads the file without lock and rewrites it with LOCK_EX; concurrent uploads may lose lines between read and rewrite.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/upload.php:103-108"
+      ]
+    },
+    {
+      "aspect": "Performance",
+      "observation": "Polling interval 1 s with small JSON payload; history table redrawn only on change.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:5-8",
+        "recipes-httpd/myboard-web/files/index.php:133-149"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "Verlauf",
+      "definition": "History of received values shown newest first (max 40 lines on the page).",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:14",
+        "recipes-httpd/myboard-web/files/index.php:99"
+      ]
+    },
+    {
+      "term": "alter",
+      "definition": "Age in seconds of the current value (time since the latest file was modified); -1 if no value.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/daten.php:33"
+      ]
+    },
+    {
+      "term": "Datenstrom steht?",
+      "definition": "Warning text shown when the current value is older than 5 s.",
+      "evidence": [
+        "recipes-httpd/myboard-web/files/index.php:127-130"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UC019-01",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "business_rules.BR-005",
+      "question": "Should values received via HTTP POST appear in the displayed history even when icn.werte contains streamd data?",
+      "context": "History uses stream.log only if the DB returns no rows (daten.php:50); once streamd has written anything (kept up to 100000 rows), POST values never appear in the history. myboard-web.bb:2-4 describes the history as coming from MariaDB.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep: DB history only, POST as fallback",
+          "consequence": "POST values invisible in history after any TCP usage."
+        },
+        {
+          "id": "B",
+          "text": "Write POST values into icn.werte too",
+          "consequence": "Single history; requires INSERT right for nobody or another writer."
+        },
+        {
+          "id": "C",
+          "text": "Merge both sources by time",
+          "consequence": "More complex display logic."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "One consistent history per data stream; confirm whether upload.php is still needed at all (see Q-UC019-02)."
+    },
+    {
+      "id": "Q-UC019-02",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "scope",
+      "question": "Is the HTTP POST intake still required next to streamd, and which device uses it?",
+      "context": "Both intake paths exist; upload.php recommends streamd for continuous streams (upload.php:13-18). No productive sender is documented.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep both",
+          "consequence": "Both paths must be specified and tested."
+        },
+        {
+          "id": "B",
+          "text": "Remove upload.php",
+          "consequence": "Simpler system; senders must use TCP 9100."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "No evidence of removal intent; product owner decision."
+    },
+    {
+      "id": "Q-UC019-03",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "main_flow.6",
+      "question": "Should the displayed current value include its timestamp?",
+      "context": "wert is the whole file content '<timestamp>\\t<value>' (daten.php:32, upload.php:65, streamd.c:112), so the large value field shows timestamp and value; timestamps have ms (streamd) or s (upload.php) resolution.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep as is",
+          "consequence": "Timestamp visible in value field."
+        },
+        {
+          "id": "B",
+          "text": "Show value only and timestamp separately",
+          "consequence": "Small parsing change."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Low impact; status line already shows age."
+    },
+    {
+      "id": "Q-UC019-04",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "non_functional.Security",
+      "question": "Is unauthenticated POST to /upload.php acceptable on the Betriebsnetz?",
+      "context": "DocumentRoot is 'Require all granted' (00-myboard.conf:23-27); see GAP-009.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Accept (lab use)",
+          "consequence": "Any host can inject displayed values."
+        },
+        {
+          "id": "B",
+          "text": "Restrict by IP/auth",
+          "consequence": "Apache configuration change."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Injection of displayed values should be limited; decision by security owner."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-httpd/myboard-web/files/upload.php",
+      "recipes-httpd/myboard-web/files/index.php",
+      "recipes-httpd/myboard-web/files/daten.php",
+      "recipes-httpd/myboard-web/files/myboard-web.tmpfiles",
+      "recipes-httpd/myboard-web/myboard-web.bb",
+      "recipes-httpd/myboard-lamp/files/00-myboard.conf",
+      "recipes-httpd/myboard-lamp/files/php.ini",
+      "recipes-httpd/myboard-lamp/files/db-setup.sql",
+      "recipes-httpd/streamd/files/streamd.c",
+      "recipes-httpd/streamd/files/streamd.service",
+      "recipes-httpd/streamd/streamd.bb",
+      "README.md",
+      "recipes-extended/images/myboard-image.bb"
+    ],
+    "statements_total": 44,
+    "statements_with_evidence": 44
+  }
+}

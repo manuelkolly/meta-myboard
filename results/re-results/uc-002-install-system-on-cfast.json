@@ -1,0 +1,474 @@
+{
+  "schema_version": "1.0",
+  "id": "UC-002",
+  "title": "Install the system onto the CFast with the USB installer stick",
+  "status": "draft",
+  "priority": "high",
+  "summary": "A technician boots the Pixy 1000 via UEFI from the myboard-installer USB stick. The oneshot service myboard-installieren identifies the CFast as the only SATA disk other than the boot device, shows target and system version, counts down 10 s (any key aborts), writes the embedded myboard-image with dd, reads it back and compares the build-time sha256, relocates the backup GPT to the end of the card and, once the stick has been pulled, reboots the device from the CFast. Everything previously on the CFast (including /data and the database) is overwritten.",
+  "actors": [
+    {
+      "name": "Technician (at the device)",
+      "type": "human",
+      "evidence": ["README.md:139-145"]
+    },
+    {
+      "name": "Developer (builds and writes the installer stick)",
+      "type": "human",
+      "evidence": ["README.md:130-137"]
+    },
+    {
+      "name": "myboard-installieren.service / /usr/sbin/myboard-installieren",
+      "type": "system",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren.service:1-19", "recipes-extended/myboard-installieren/files/myboard-installieren:1-22"]
+    },
+    {
+      "name": "Pixy 1000 UEFI firmware",
+      "type": "external",
+      "evidence": ["files/wic/pixy1000-installer.wks:1-4", "files/wic/pixy1000-efi.wks:7-11"]
+    }
+  ],
+  "trigger": {
+    "description": "The Pixy 1000 is booted (UEFI) from the myboard-installer USB stick.",
+    "evidence": ["README.md:139", "recipes-extended/images/myboard-installer.bb:1-6"]
+  },
+  "preconditions": [
+    {
+      "text": "The installer image was built with 'bitbake myboard-installer'; this builds myboard-image first and packs it together with sha256, size and version of the decompressed image into /usr/share/myboard-installer.",
+      "evidence": ["README.md:130-131", "recipes-extended/images/myboard-installer.bb:37-49"]
+    },
+    {
+      "text": "myboard-installer-intel-corei7-64.rootfs.wic.gz has been written to a USB stick with 'bmaptool copy' or 'zcat ... | dd'.",
+      "evidence": ["README.md:133-137", "recipes-extended/images/myboard-installer.bb:20"]
+    },
+    {
+      "text": "The device contains exactly one SATA disk besides the boot device (the CFast) and it is at least as large as the decompressed image.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:60-79"]
+    },
+    {
+      "text": "A keyboard on tty1 is available if the technician wants to abort the countdown (input is read from /dev/tty1).",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren.service:11-14", "recipes-extended/myboard-installieren/files/myboard-installieren:89-94"]
+    }
+  ],
+  "main_flow": [
+    {
+      "step": 1,
+      "actor": "Pixy 1000 UEFI firmware",
+      "action": "Boot grub-efi from the stick's ESP (label instboot) via the fallback path EFI/BOOT/bootx64.efi.",
+      "system_response": "Kernel starts with 'rootwait ro console=ttyS0,115200 console=tty0 quiet loglevel=3 consoleblank=0'; the root filesystem (label installer) stays read-only.",
+      "components": ["files/wic/pixy1000-installer.wks", "recipes-extended/images/myboard-installer.bb"],
+      "evidence": ["files/wic/pixy1000-installer.wks:1-4", "files/wic/pixy1000-installer.wks:12-18", "recipes-extended/images/myboard-installer.bb:18"]
+    },
+    {
+      "step": 2,
+      "actor": "systemd",
+      "action": "Start the enabled oneshot unit myboard-installieren.service on tty1 (conflicts with getty@tty1).",
+      "system_response": "Runs /usr/sbin/myboard-installieren with stdin/stdout/stderr on /dev/tty1.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren.service"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren.service:4-19", "recipes-extended/myboard-installieren/myboard-installieren_1.0.bb:15-18"]
+    },
+    {
+      "step": 3,
+      "actor": "myboard-installieren",
+      "action": "Read myboard-image.groesse, .sha256 and .version from /usr/share/myboard-installer.",
+      "system_response": "Clears the screen and shows '=== Pixy 1000: Installation auf die CFast ===' with system version and size in MiB.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:24", "recipes-extended/myboard-installieren/files/myboard-installieren:47-54"]
+    },
+    {
+      "step": 4,
+      "actor": "myboard-installieren",
+      "action": "Determine the boot disk (disk holding '/') from /proc/self/mountinfo and /sys/dev/block.",
+      "system_response": "Boot disk name (the stick) is stored as 'start'.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:56-58"]
+    },
+    {
+      "step": 5,
+      "actor": "myboard-installieren",
+      "action": "Collect /sys/block/sd* devices whose device path contains '/ata' and that are not the boot disk; retry up to 20 times every 0.5 s until at least one appears.",
+      "system_response": "List of SATA target candidates.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:60-72"]
+    },
+    {
+      "step": 6,
+      "actor": "myboard-installieren",
+      "action": "Require exactly one candidate with capacity >= image size; read its model.",
+      "system_response": "Shows 'Ziel: /dev/sdX, <model>, <MiB> MiB (CFast)', the start device and 'ALLES auf /dev/sdX wird ueberschrieben, auch Datenbank und /data.'; logs target, start and version to ttyS0.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main", "recipes-extended/myboard-installieren/files/myboard-installieren:seriell"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:73-85", "recipes-extended/myboard-installieren/files/myboard-installieren:27-29"]
+    },
+    {
+      "step": 7,
+      "actor": "myboard-installieren / Technician",
+      "action": "Discard queued keystrokes, then count down 10 s ('Installation beginnt in N s - Abbruch mit einer beliebigen Taste'); the technician does not press a key.",
+      "system_response": "Countdown expires and installation proceeds.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:25", "recipes-extended/myboard-installieren/files/myboard-installieren:87-94"]
+    },
+    {
+      "step": 8,
+      "actor": "myboard-installieren",
+      "action": "Write: gzip -dc myboard-image.wic.gz | pv | dd of=<target> bs=4M iflag=fullblock oflag=direct; then sync.",
+      "system_response": "Shows '1/3 Schreiben auf /dev/sdX' with a pv progress bar; logs 'schreibe /dev/sdX' to ttyS0.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:96-102"]
+    },
+    {
+      "step": 9,
+      "actor": "myboard-installieren",
+      "action": "Read back exactly <groesse> bytes from the target with O_DIRECT and compute sha256; compare with the build-time checksum.",
+      "system_response": "Shows '2/3 Pruefen' and 'Pruefsumme stimmt.'; logs 'Pruefsumme stimmt' to ttyS0.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:104-111", "recipes-extended/images/myboard-installer.bb:46-47"]
+    },
+    {
+      "step": 10,
+      "actor": "myboard-installieren",
+      "action": "Relocate the backup GPT to the end of the card (sfdisk --relocate gpt-bak-std), re-read the partition table, sync.",
+      "system_response": "Shows '3/3 Partitionstabelle'.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:113-117", "recipes-extended/myboard-installieren/files/myboard-installieren:12-13"]
+    },
+    {
+      "step": 11,
+      "actor": "myboard-installieren",
+      "action": "Enable SysRq, show 'Fertig: <version> ist auf <target> installiert.' and 'USB-Stick jetzt abziehen - das Geraet startet dann von der CFast neu.'; poll every second whether the boot disk still exists.",
+      "system_response": "Waits for the stick to be removed; logs 'fertig, warte auf das Abziehen des Sticks' to ttyS0.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:119-125"]
+    },
+    {
+      "step": 12,
+      "actor": "Technician",
+      "action": "Pull the USB stick.",
+      "system_response": "Script logs 'Stick abgezogen, Neustart' to ttyS0 and triggers an immediate reboot via 'echo b > /proc/sysrq-trigger'.",
+      "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:123-127", "recipes-extended/myboard-installieren/files/myboard-installieren:14-17"]
+    },
+    {
+      "step": 13,
+      "actor": "Pixy 1000 UEFI firmware",
+      "action": "Boot from the CFast.",
+      "system_response": "The freshly installed myboard-image starts (see UC-004).",
+      "components": ["files/wic/pixy1000-efi.wks"],
+      "evidence": ["README.md:143-144"]
+    }
+  ],
+  "alternative_flows": [
+    {
+      "id": "A1",
+      "condition": "Technician presses any key during the 10 s countdown.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-installieren",
+          "action": "Stop before writing.",
+          "system_response": "Shows and logs 'Abgebrochen, auf <target> wurde nichts geschrieben.' plus 'Das Geraet ausschalten und den USB-Stick abziehen.' and waits indefinitely.",
+          "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:anhalten"],
+          "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:91-93", "recipes-extended/myboard-installieren/files/myboard-installieren:31-35"]
+        }
+      ],
+      "evidence": ["README.md:141"]
+    },
+    {
+      "id": "A2",
+      "condition": "Relocating the backup GPT fails.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-installieren",
+          "action": "Print '(GPT-Kopie nicht ans Ende verschoben - unkritisch)' and continue with step 10/11.",
+          "system_response": "Installation completes normally.",
+          "components": ["recipes-extended/myboard-installieren/files/myboard-installieren:main"],
+          "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:114-115"]
+        }
+      ],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:113-117"]
+    },
+    {
+      "id": "A3",
+      "condition": "Troubleshooting is needed on the installer stick.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "Technician",
+          "action": "Log in as root (empty password) on tty2, or follow the 'myboard-installieren: ...' lines on the serial console ttyS0.",
+          "system_response": "Root shell / serial progress log.",
+          "components": ["recipes-extended/images/myboard-installer.bb"],
+          "evidence": ["recipes-extended/images/myboard-installer.bb:14-17", "README.md:144-145"]
+        }
+      ],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:20-22"]
+    }
+  ],
+  "error_flows": [
+    {
+      "id": "E1",
+      "condition": "myboard-image.groesse cannot be read.",
+      "handling": "'*** FEHLER: Installer unvollstaendig' on screen and ttyS0; endless wait, technician must power off and remove the stick.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:48", "recipes-extended/myboard-installieren/files/myboard-installieren:31-39"]
+    },
+    {
+      "id": "E2",
+      "condition": "No SATA disk or more than one SATA disk (other than the boot disk) found.",
+      "handling": "'*** FEHLER: keine eindeutige CFast gefunden (SATA-Platten: <list|keine>)'; halt before writing.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:73-74"]
+    },
+    {
+      "id": "E3",
+      "condition": "Target capacity is smaller than the decompressed image.",
+      "handling": "'*** FEHLER: <target> ist mit <n> MiB zu klein'; halt before writing.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:76-79"]
+    },
+    {
+      "id": "E4",
+      "condition": "Decompression or writing fails (pipefail).",
+      "handling": "'*** FEHLER: Schreiben fehlgeschlagen - die CFast ist jetzt unvollstaendig, Installation wiederholen'; halt.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:47", "recipes-extended/myboard-installieren/files/myboard-installieren:98-101"]
+    },
+    {
+      "id": "E5",
+      "condition": "Reading back the target fails.",
+      "handling": "'*** FEHLER: Zuruecklesen fehlgeschlagen - Installation wiederholen'; halt.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:105-107"]
+    },
+    {
+      "id": "E6",
+      "condition": "Read-back sha256 differs from the build-time checksum.",
+      "handling": "'*** FEHLER: Pruefsumme stimmt nicht - Installation wiederholen'; halt.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:108-109"]
+    }
+  ],
+  "postconditions": [
+    {
+      "text": "The CFast holds a sha256-verified, byte-identical copy of myboard-image (GPT with boot, rootfs and data partitions); the backup GPT is at the end of the card unless relocation failed.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:104-117", "files/wic/pixy1000-efi.wks:20-24"]
+    },
+    {
+      "text": "All previous content of the CFast is lost, including /data, the database and changes under /etc such as quellen.conf.",
+      "evidence": ["README.md:147-148", "recipes-extended/myboard-installieren/files/myboard-installieren:19", "recipes-extended/myboard-installieren/files/myboard-installieren:84-85"]
+    },
+    {
+      "text": "No step enlarges partitions; capacity of the card beyond the image remains outside any partition.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:12-13", "recipes-extended/myboard-installieren/files/myboard-installieren:96-117"]
+    },
+    {
+      "text": "The device has rebooted and starts the installed system from the CFast.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:126-127", "README.md:143-144"]
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "The installation target is the one and only SATA disk that is not the boot device; USB disks and the stick itself are excluded; if the target is not unique, nothing is written.",
+      "source": "code",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:7-8", "recipes-extended/myboard-installieren/files/myboard-installieren:60-74"]
+    },
+    {
+      "id": "BR-002",
+      "rule": "Writing starts only after a visible 10 s countdown; any key aborts without writing anything.",
+      "source": "code",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:9", "recipes-extended/myboard-installieren/files/myboard-installieren:87-94"]
+    },
+    {
+      "id": "BR-003",
+      "rule": "An installation is valid only if the sha256 of the read-back data equals the sha256 of the decompressed image computed at build time.",
+      "source": "code",
+      "evidence": ["recipes-extended/images/myboard-installer.bb:46", "recipes-extended/myboard-installieren/files/myboard-installieren:104-109"]
+    },
+    {
+      "id": "BR-004",
+      "rule": "The installation overwrites the whole CFast; no data or configuration is preserved.",
+      "source": "doc",
+      "evidence": ["README.md:147-148", "recipes-extended/myboard-installieren/files/myboard-installieren:19"]
+    },
+    {
+      "id": "BR-005",
+      "rule": "The reboot happens only after the stick has been removed, so the device starts from the CFast.",
+      "source": "code",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:121-127"]
+    },
+    {
+      "id": "BR-006",
+      "rule": "The installer stick uses its own partition labels (instboot, installer) so that the kernel cannot confuse it with the CFast's 'rootfs' partition; it has no fstab entries.",
+      "source": "config",
+      "evidence": ["files/wic/pixy1000-installer.wks:6-10", "files/wic/pixy1000-installer.wks:12-14", "README.md:148-150"]
+    },
+    {
+      "id": "BR-007",
+      "rule": "The installer root filesystem is read-only so the stick may simply be pulled at the end.",
+      "source": "config",
+      "evidence": ["recipes-extended/images/myboard-installer.bb:16-18", "files/wic/pixy1000-installer.wks:9-10"]
+    },
+    {
+      "id": "BR-008",
+      "rule": "On-screen messages avoid umlauts (console base font only); important steps are mirrored to ttyS0 prefixed with 'myboard-installieren:'.",
+      "source": "code",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:20-22", "recipes-extended/myboard-installieren/files/myboard-installieren:27-29"]
+    },
+    {
+      "id": "BR-009",
+      "rule": "The installer image is rebuilt whenever the embedded system image changes (do_rootfs depends on <INSTALLER_SYSTEM>:do_image_complete; default INSTALLER_SYSTEM = myboard-image).",
+      "source": "code",
+      "evidence": ["recipes-extended/images/myboard-installer.bb:32-38"]
+    }
+  ],
+  "data": [
+    {
+      "name": "Installer payload in /usr/share/myboard-installer",
+      "store_or_interface": "IF-016",
+      "access": "read",
+      "fields": ["myboard-image.wic.gz", "myboard-image.sha256", "myboard-image.groesse", "myboard-image.version"],
+      "evidence": ["recipes-extended/images/myboard-installer.bb:41-49", "recipes-extended/myboard-installieren/files/myboard-installieren:24", "recipes-extended/myboard-installieren/files/myboard-installieren:48-50"]
+    },
+    {
+      "name": "MariaDB database icn on the CFast (destroyed by overwrite)",
+      "store_or_interface": "DS-001",
+      "access": "write",
+      "fields": ["all tables (overwritten with image state)"],
+      "evidence": ["README.md:147-148", "recipes-extended/myboard-installieren/files/myboard-installieren:84-85"]
+    },
+    {
+      "name": "Serial progress log on ttyS0",
+      "store_or_interface": "IF-022",
+      "access": "write",
+      "fields": ["'myboard-installieren: <step>' lines"],
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:27-29"]
+    }
+  ],
+  "interfaces_used": ["IF-016", "IF-022"],
+  "modules": ["MOD-003", "MOD-004", "MOD-024"],
+  "related_ufs": [],
+  "non_functional": [
+    {
+      "aspect": "Robustness",
+      "observation": "All logic is inside main() so Bash has read the whole script before it runs; after the stick is pulled only Bash builtins and /proc are used (read, echo to sysrq-trigger).",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:14-17", "recipes-extended/myboard-installieren/files/myboard-installieren:123-130"]
+    },
+    {
+      "aspect": "Integrity",
+      "observation": "Write and read-back use O_DIRECT with 4 MiB blocks, so verification reads the medium rather than the page cache.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:100", "recipes-extended/myboard-installieren/files/myboard-installieren:105"]
+    },
+    {
+      "aspect": "Usability",
+      "observation": "consoleblank=0 keeps the screen on during installation; 'quiet loglevel=3' keeps kernel messages off tty1; progress bars via pv (width 70).",
+      "evidence": ["files/wic/pixy1000-installer.wks:16-18", "recipes-extended/myboard-installieren/files/myboard-installieren:99"]
+    },
+    {
+      "aspect": "Security",
+      "observation": "The installer stick allows root login with empty password (tty2).",
+      "evidence": ["recipes-extended/images/myboard-installer.bb:14-17"]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "CFast",
+      "definition": "Target storage card of the Pixy 1000, attached via SATA; the installer writes the system onto it.",
+      "evidence": ["recipes-extended/myboard-installieren/files/myboard-installieren:7-8", "README.md:139-141"]
+    },
+    {
+      "term": "Installer-Stick (myboard-installer)",
+      "definition": "UEFI-bootable USB image that carries myboard-image plus checksum/size/version files and writes it onto the CFast.",
+      "evidence": ["recipes-extended/images/myboard-installer.bb:1-6", "recipes-extended/images/myboard-installer.bb:41-49"]
+    },
+    {
+      "term": "Prüfsumme",
+      "definition": "sha256 of the decompressed image computed at build time and compared with the read-back data after writing.",
+      "evidence": ["recipes-extended/images/myboard-installer.bb:46", "recipes-extended/myboard-installieren/files/myboard-installieren:104-109"]
+    },
+    {
+      "term": "/data",
+      "definition": "512 MiB ext4 partition (label data) of the target image; overwritten by the installer.",
+      "evidence": ["files/wic/pixy1000-efi.wks:24", "README.md:147"]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UC002-01",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "preconditions / trigger",
+      "question": "How does the technician make the Pixy 1000 boot from the USB stick when a bootable system is already on the CFast (firmware boot menu key, boot order setting)?",
+      "context": "The repo only states 'Am Pixy vom Stick booten (UEFI)' (README.md:139); both stick and CFast provide EFI/BOOT/bootx64.efi; EFI variables are unavailable on the device (pixy1000-efi.wks:7-10), so boot order cannot be set from Linux.",
+      "options": [
+        {"id": "A", "text": "Firmware prefers USB over SATA automatically", "consequence": "Procedure is 'plug in and power on'; must be documented."},
+        {"id": "B", "text": "Technician uses a firmware boot menu key", "consequence": "Work instruction must name the key and require a keyboard."},
+        {"id": "C", "text": "Firmware boot order must be configured once per device", "consequence": "Commissioning step needed per device."}
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Most robust assumption for UEFI devices without NVRAM access; to be confirmed against the Pixy 1000 firmware manual."
+    },
+    {
+      "id": "Q-UC002-02",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "business_rules.BR-004",
+      "question": "Must device-specific configuration and data (e.g. /etc/idu2-mvb/quellen.conf, /etc/default/idu2-mvb, MariaDB icn runtime data, /data) survive a re-installation or be backed up?",
+      "context": "The installer overwrites the complete CFast without backup (README.md:147-148); no update path that keeps data exists in the repo.",
+      "options": [
+        {"id": "A", "text": "No preservation; re-installation is a factory reset", "consequence": "Device-specific settings must be re-applied manually after each install."},
+        {"id": "B", "text": "Preserve selected configuration (backup/restore by the installer)", "consequence": "Installer must mount the old rootfs/data and restore defined files."},
+        {"id": "C", "text": "Introduce an update mechanism that keeps /data (A/B or data partition)", "consequence": "Persistent data must be moved to /data (see GAP-007)."}
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Matches current documented behaviour; B/C are larger design decisions to be taken explicitly."
+    },
+    {
+      "id": "Q-UC002-03",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "error_flows",
+      "question": "Should the installer verify the integrity of its payload before overwriting the CFast?",
+      "context": "Only the size file is checked before writing (script line 48); missing/empty sha256 or a corrupt wic.gz on the stick are only detected after the CFast has already been overwritten (lines 98-109), leaving the device unbootable.",
+      "options": [
+        {"id": "A", "text": "Verify sha256 of the decompressed payload (or of the .wic.gz) before the countdown", "consequence": "Adds one full read of the stick (time), but a corrupt stick never destroys a working CFast."},
+        {"id": "B", "text": "Keep current behaviour", "consequence": "A defective stick can leave the device without a bootable system until re-installation with a good stick."}
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Low cost compared with the consequence of an unbootable field device."
+    },
+    {
+      "id": "Q-UC002-04",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "postconditions",
+      "question": "Is it intended that the CFast space beyond the image stays unpartitioned, or should rootfs or /data be grown to the card size?",
+      "context": "The image is smaller than the card (script lines 12-13); only the backup GPT is relocated; /data is fixed at 512 MiB (pixy1000-efi.wks:24) and currently unused by any recipe (GAP-007).",
+      "options": [
+        {"id": "A", "text": "Leave as is", "consequence": "Unused capacity; predictable layout."},
+        {"id": "B", "text": "Grow /data (or rootfs) after writing", "consequence": "More space for database/logs; installer gains a resize step."}
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "No consumer of additional space is evidenced; decide together with the persistence strategy (Q-UC002-02)."
+    },
+    {
+      "id": "Q-UC002-05",
+      "severity": "informational",
+      "issue": "MISSING",
+      "field": "alternative_flows.A1",
+      "question": "Which input device is expected for aborting the countdown in the field (external USB keyboard, front key panel)?",
+      "context": "The script reads keys from /dev/tty1 (service StandardInput=tty-force); touch input does not reach the console. Whether the front key panel acts as a keyboard on the console is not documented in the installer.",
+      "options": [
+        {"id": "A", "text": "External USB keyboard", "consequence": "Technician must carry a keyboard."},
+        {"id": "B", "text": "Front key panel", "consequence": "Must be verified that its key events reach tty1 in the installer image."}
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Avoids extra equipment; needs a one-time verification on hardware."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "README.md",
+      "recipes-extended/images/myboard-installer.bb",
+      "recipes-extended/myboard-installieren/myboard-installieren_1.0.bb",
+      "recipes-extended/myboard-installieren/files/myboard-installieren",
+      "recipes-extended/myboard-installieren/files/myboard-installieren.service",
+      "files/wic/pixy1000-installer.wks",
+      "files/wic/pixy1000-efi.wks"
+    ],
+    "statements_total": 0,
+    "statements_with_evidence": 0
+  }
+}

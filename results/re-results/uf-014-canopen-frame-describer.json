@@ -1,0 +1,381 @@
+{
+  "schema_version": "1.0",
+  "id": "UF-014",
+  "title": "CANopen frame describer (NMT/SDO/PDO/EMCY naming, object dictionary names)",
+  "status": "draft",
+  "module": "MOD-013",
+  "summary": "canopen_describe(cid, d) turns a raw CAN frame whose ID is not in the CAN matrix into a human-readable (ok, label, value) triple following the CANopen predefined connection set: NMT (ID 0x000), SYNC (0x080), TIME (0x100), EMCY, TPDO1..4/RPDO1..4, SDO response/request (incl. expedited value, abort code and a small object-dictionary name table) and heartbeat/boot-up states. Node-ID is the low 7 bits, function code bits 7..10. Unrecognised IDs return ok=False and are shown as '(unbekannt)' with a hex dump in a grey row of the Prozesswert page. The texts are German and mirror the former Qt function canopenDescribe().",
+  "symbols": [
+    {
+      "name": "canopen_describe",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:200",
+      "signature": "def canopen_describe(cid: int, d: bytes) -> tuple[bool, str, str]"
+    },
+    {
+      "name": "can_hex",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:163",
+      "signature": "def can_hex(d) -> str  # 'DE AD BE EF'"
+    },
+    {
+      "name": "_b",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:167",
+      "signature": "def _b(d, i) -> int  # byte i or 0"
+    },
+    {
+      "name": "_hx",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:171",
+      "signature": "def _hx(v, width=0) -> str  # '0x' + upper-case hex, zero-padded"
+    },
+    {
+      "name": "OBJ_NAMEN",
+      "kind": "macro",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:175",
+      "signature": "dict[int, str]: 0x1000,0x1001,0x1008,0x1009,0x100A,0x1017,0x1018"
+    },
+    {
+      "name": "_idx_sub",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:181",
+      "signature": "def _idx_sub(d) -> str  # '0xIIII:SS (Name)'"
+    },
+    {
+      "name": "_expedited",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:187",
+      "signature": "def _expedited(d, cmd) -> str"
+    },
+    {
+      "name": "PDO_NAMEN",
+      "kind": "macro",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:196",
+      "signature": "dict[int, str]: function code 0x3..0xA -> TPDO1/RPDO1..TPDO4/RPDO4"
+    }
+  ],
+  "inputs": [
+    {
+      "name": "cid",
+      "type": "int",
+      "constraints": "CAN identifier with ERR/EFF flags removed; 11-bit or 29-bit (extended IDs are masked with CAN_EFF_MASK, not rejected).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:344-348"
+      ]
+    },
+    {
+      "name": "d",
+      "type": "bytes, length 0..8",
+      "constraints": "Frame payload; missing bytes read as 0 via _b().",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:167-168",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:348"
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "(ok, label, value)",
+      "type": "tuple[bool, str, str]",
+      "description": "ok=True with a protocol label and value text for recognised CANopen IDs; (False, '', '') otherwise.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:200-201",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:251"
+      ]
+    },
+    {
+      "name": "Grey Prozesswert row",
+      "type": "dict row keyed 'gen:<cid>'",
+      "description": "label = label if ok else '(unbekannt)'; value = value if ok and value non-empty, else hex dump of the payload; grau=True, unit and tooltip empty.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:292-296",
+        "recipes-gui/myboard-webgui/files/www/app.js:84"
+      ]
+    }
+  ],
+  "side_effects": [
+    {
+      "description": "None in canopen_describe itself (pure function); the caller CanStand.frame stores the result in the shared table under its lock.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:200-251",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:283-296"
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "CanMatrix.decode (decides whether the describer is used)",
+      "kind": "internal",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:288-293"
+      ]
+    },
+    {
+      "name": "Python built-ins int.from_bytes / str formatting only",
+      "kind": "external",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:163-193"
+      ]
+    }
+  ],
+  "algorithm": [
+    {
+      "step": "1",
+      "description": "node = cid & 0x7F; fc = (cid >> 7) & 0xF.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:202"
+      ]
+    },
+    {
+      "step": "2",
+      "description": "cid == 0x000 (NMT): byte0 command mapped 0x01 Start, 0x02 Stop, 0x80 Pre-Operational, 0x81 Reset Node, 0x82 Reset Communication, else 'cmd 0xNN'; byte1 target -> 'alle Nodes' if 0 else 'Node n'. Label 'NMT', value '<cmd> -> <target>'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:203-209"
+      ]
+    },
+    {
+      "step": "3",
+      "description": "cid == 0x080 -> ('SYNC', ''); cid == 0x100 -> ('TIME', ''); these exact-ID checks precede the function-code checks.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:210-213"
+      ]
+    },
+    {
+      "step": "4",
+      "description": "fc 0x1 (EMCY): label 'EMCY Node n', value 'Fehlercode 0xEEEE, Error-Reg 0xRR' from bytes 0-1 (little-endian) and byte 2.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:214-217"
+      ]
+    },
+    {
+      "step": "5",
+      "description": "fc 0x3..0xA (PDO): label '<TPDOx|RPDOx> Node n', value = hex dump of the payload.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:196-197",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:218-219"
+      ]
+    },
+    {
+      "step": "6",
+      "description": "fc 0xB (SDO response, label 'SDO-Antw Node n'): scs = byte0 >> 5; 4 -> 'Abort <idx:sub> (0xAAAAAAAA)' with abort code from bytes 4-7; 2 -> '<idx:sub> = <expedited value>'; 3 -> 'Schreib-OK <idx:sub>'; otherwise '<idx:sub> [hex]'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:220-233"
+      ]
+    },
+    {
+      "step": "7",
+      "description": "fc 0xC (SDO request, label 'SDO-Req Node n'): ccs = byte0 >> 5; 2 -> 'Lesen <idx:sub>'; 1 -> 'Schreiben <idx:sub> = <expedited value>'; 4 -> 'Abort <idx:sub>'; otherwise '<idx:sub> [hex]'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:234-245"
+      ]
+    },
+    {
+      "step": "8",
+      "description": "_idx_sub: index = byte1 | byte2<<8 formatted '0xIIII', ':' + subindex byte3 as 2 hex digits, plus object name from OBJ_NAMEN (Device Type, Error Register, Device Name, HW-Version, SW-Version, Heartbeat-Time, Identity).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:175-184"
+      ]
+    },
+    {
+      "step": "9",
+      "description": "_expedited: if bit 1 (e) of the command byte is 0 -> '(segmentiert)'; else size = 4 - ((cmd >> 2) & 3) bytes from byte 4, value little-endian, text '0xV (dec) [hex bytes]'. The size-indicated bit (bit 0) is not evaluated.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:187-193"
+      ]
+    },
+    {
+      "step": "10",
+      "description": "fc 0xE (heartbeat/NMT error control): state = byte0 & 0x7F mapped 0x00 Boot-up, 0x04 Stopped, 0x05 Operational, 0x7F Pre-Operational, else 'Zustand 0xNN'; label 'Heartbeat Node n'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:246-250"
+      ]
+    },
+    {
+      "step": "11",
+      "description": "Any other ID (fc 0x0 except 0x000, fc 0x2 except 0x100, fc 0xD, fc 0xF) -> (False, '', '').",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:203-251"
+      ]
+    }
+  ],
+  "error_handling": [
+    {
+      "condition": "Payload shorter than the bytes accessed",
+      "behavior": "_b() returns 0 for out-of-range indices; no exception.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:167-168"
+      ]
+    },
+    {
+      "condition": "Unknown NMT command / heartbeat state",
+      "behavior": "Generic text 'cmd 0xNN' / 'Zustand 0xNN'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:205-207",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:248-249"
+      ]
+    },
+    {
+      "condition": "ID not recognised",
+      "behavior": "Caller shows '(unbekannt)' and the hex payload.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:251",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:294-296"
+      ]
+    },
+    {
+      "condition": "Recognised frame with empty value text (SYNC, TIME)",
+      "behavior": "Caller substitutes the hex payload.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:211-213",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:296"
+      ]
+    }
+  ],
+  "used_by": [
+    {
+      "uc_or_module": "UC-015 View live CAN process values on the web GUI (grey CANopen/raw rows)",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:21-23",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:292-296",
+        "recipes-gui/myboard-webgui/files/www/index.html:117"
+      ]
+    }
+  ],
+  "tests": [],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "CANopen interpretation is applied only to CAN IDs that the CAN matrix does not know.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:160-161",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:288-293"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "The CANopen predefined connection set is assumed: node-ID = low 7 bits, function code = bits 7..10 of the identifier.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:202"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "Each unknown CAN ID occupies exactly one grey row (key 'gen:<id>'), updated with the latest frame.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:294-296",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:274-281"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "Display texts must be identical to the former Qt implementation canopenDescribe().",
+      "source": "doc",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:21-23",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:201",
+        "recipes-gui/myboard-webgui/README.md:96-98"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "CANopen",
+      "definition": "Higher-layer CAN protocol whose frames (NMT, SYNC, TIME, EMCY, PDO, SDO, heartbeat) are named by canopen_describe for IDs not in the matrix.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:160-161",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:200-251"
+      ]
+    },
+    {
+      "term": "SDO-Antw / SDO-Req",
+      "definition": "Labels for SDO server response (function code 0xB) and client request (0xC) frames.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:233",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:245"
+      ]
+    },
+    {
+      "term": "Schreib-OK / Lesen / Schreiben / segmentiert",
+      "definition": "Value texts for SDO download confirmation, upload request, download request and non-expedited transfer.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:189",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:230",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:238-240"
+      ]
+    },
+    {
+      "term": "Fehlercode / Error-Reg",
+      "definition": "EMCY frame fields: 16-bit emergency error code and the error register byte.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:215-217"
+      ]
+    },
+    {
+      "term": "(unbekannt)",
+      "definition": "Label for CAN IDs neither in the matrix nor recognised as CANopen.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:295"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UF014-01",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "inputs[0]",
+      "question": "Should 29-bit extended CAN IDs be excluded from CANopen interpretation?",
+      "context": "can_leser keeps extended IDs (masked with CAN_EFF_MASK, myboard-webgui-api.py:347) and canopen_describe only looks at bits 0..10 (line 202), so an extended ID such as 0x18FF0581 would be labelled 'SDO-Antw Node 1'. CANopen uses 11-bit IDs.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Return (False,'','') for cid > 0x7FF",
+          "consequence": "Extended frames are shown as '(unbekannt)' with hex."
+        },
+        {
+          "id": "B",
+          "text": "Keep current behaviour",
+          "consequence": "Possible misleading CANopen labels for J1939/extended traffic."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Prevents misleading labels; impact limited because it is unknown whether extended frames occur on can0 (see GAP-004)."
+    },
+    {
+      "id": "Q-UF014-02",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "algorithm[8]",
+      "question": "Should the SDO 'size indicated' bit (s, bit 0) be honoured for expedited transfers?",
+      "context": "_expedited computes the size from n regardless of s (myboard-webgui-api.py:190); with e=1, s=0 the data size is unspecified per CiA 301 and the code shows 4 bytes. The comment states the behaviour mirrors canopen.cpp (line 161), which is not in the repository.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Show 4 bytes when s=0 (current)",
+          "consequence": "Qt-compatible output."
+        },
+        {
+          "id": "B",
+          "text": "Mark size as unspecified when s=0",
+          "consequence": "More precise, differs from former Qt output."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Code is explicitly a port of the former Qt behaviour and is display-only."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-gui/myboard-webgui/files/myboard-webgui-api.py",
+      "recipes-gui/myboard-webgui/files/www/app.js",
+      "recipes-gui/myboard-webgui/files/www/index.html",
+      "recipes-gui/myboard-webgui/README.md"
+    ],
+    "statements_total": 40,
+    "statements_with_evidence": 40
+  }
+}

@@ -1,7 +1,8 @@
 """idu2-mvb: das Display als IDU1 oder IDU2 am MVB.
 
 Beschreibung fuer Menschen: README.md (am Geraet /usr/share/idu2-mvb/).
-Gestartet wird ueber /usr/bin/idu2-mvb.py -> dienst.main().
+Gestartet wird ueber /usr/bin/idu2-mvb.py -> dienst.main(). Tests (pytest,
+nicht im Image): tests/ neben diesem Paket, README.md Abschnitt Tests.
 
     dienst        Start, Hauptschleife, Beenden, Neustart bei Rollenwechsel
     steuerung     Unix-Socket /run/idu2-mvb.sock: Befehle der Oberflaechen

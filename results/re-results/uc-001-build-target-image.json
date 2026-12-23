@@ -1,0 +1,823 @@
+{
+  "schema_version": "1.0",
+  "id": "UC-001",
+  "title": "Build the target image from layer and private customer inputs",
+  "status": "draft",
+  "priority": "medium",
+  "summary": "A developer builds the Pixy 1000 target image 'myboard-image' with BitBake from the meta-myboard layer plus pinned upstream layers. Three customer-owned private inputs kept outside the repository (MVB bus description, icn_setup.sql, PHP application directory) are pulled in via local.conf variables; each one is optional and its absence only degrades the image with a build warning. During rootfs post-processing the image fixes the on-screen UI after boot (MYBOARD_OBERFLAECHE), removes getty@tty1 and sets the timezone; wic then produces a GPT/UEFI disk image (boot ESP, rootfs, data).",
+  "actors": [
+    {
+      "name": "Developer / build engineer",
+      "type": "human",
+      "evidence": [
+        "SETUP.md:115-122",
+        "README.md:119-126"
+      ]
+    },
+    {
+      "name": "BitBake / OpenEmbedded build system (wrynose)",
+      "type": "system",
+      "evidence": [
+        "conf/layer.conf:1-15",
+        "SETUP.md:52-67"
+      ]
+    },
+    {
+      "name": "Customer / Applikationsingenieur (owner and supplier of the private inputs)",
+      "type": "external",
+      "evidence": [
+        "SETUP.md:23-39",
+        "README.md:13-17"
+      ]
+    }
+  ],
+  "trigger": {
+    "description": "Developer runs 'source openembedded-core/oe-init-build-env build' followed by 'bitbake myboard-image' in ~/Embedded.",
+    "evidence": [
+      "SETUP.md:117-120",
+      "README.md:121-124"
+    ]
+  },
+  "preconditions": [
+    {
+      "text": "Upstream layers (openembedded-core, bitbake, meta-yocto, meta-openembedded, meta-intel, meta-browser) are cloned side by side with meta-myboard under one root and checked out at the pinned commits.",
+      "evidence": [
+        "SETUP.md:12-27",
+        "SETUP.md:52-93"
+      ]
+    },
+    {
+      "text": "build/conf/local.conf and build/conf/bblayers.conf are copied from the reference snapshots in build-conf/; the absolute paths /home/manolo/Embedded/... in bblayers.conf are adapted if the root differs.",
+      "evidence": [
+        "SETUP.md:95-113",
+        "build-conf/bblayers.conf:7-18"
+      ]
+    },
+    {
+      "text": "Active layers are openembedded-core/meta, meta-poky, meta-yocto-bsp, meta-oe, meta-python, meta-networking, meta-webserver, meta-intel, meta-myboard and meta-browser/meta-firefox; meta-myboard declares LAYERDEPENDS 'core firefox-browser-layer' and LAYERSERIES_COMPAT 'wrynose'.",
+      "evidence": [
+        "build-conf/bblayers.conf:7-18",
+        "conf/layer.conf:12-15"
+      ]
+    },
+    {
+      "text": "Optional: the private inputs are placed in ~/Embedded/private/ (mvb-trak.txt, icn_setup.sql, icn-app/ with index.php at the top) and referenced by MVB_BUSBESCHREIBUNG, ICN_SETUP_SQL and ICN_APP_DIR in local.conf.",
+      "evidence": [
+        "SETUP.md:23-26",
+        "SETUP.md:41-46",
+        "build-conf/local.conf:343",
+        "build-conf/local.conf:351",
+        "build-conf/local.conf:360"
+      ]
+    }
+  ],
+  "main_flow": [
+    {
+      "step": 1,
+      "actor": "Developer",
+      "action": "Initialise the build environment and run 'bitbake myboard-image'.",
+      "system_response": "BitBake parses all recipes-*/*/*.bb and *.bbappend files of the layer (BBFILE_PRIORITY 6) together with the upstream layers.",
+      "components": [
+        "conf/layer.conf"
+      ],
+      "evidence": [
+        "SETUP.md:117-120",
+        "conf/layer.conf:5-10"
+      ]
+    },
+    {
+      "step": 2,
+      "actor": "BitBake",
+      "action": "Apply the build configuration from local.conf.",
+      "system_response": "MACHINE intel-corei7-64, DISTRO poky, TCLIBC glibc, DISTRO_FEATURES += usrmerge systemd x11 alsa opengl, INIT_MANAGER systemd, SYSTEMD_DEFAULT_TARGET multi-user.target, PREFERRED_VERSION_firefox 140.%, INHERIT rm_work.",
+      "components": [
+        "build-conf/local.conf"
+      ],
+      "evidence": [
+        "build-conf/local.conf:40",
+        "build-conf/local.conf:97-98",
+        "build-conf/local.conf:105-107",
+        "build-conf/local.conf:172",
+        "build-conf/local.conf:335",
+        "build-conf/local.conf:330"
+      ]
+    },
+    {
+      "step": 3,
+      "actor": "BitBake (recipe idu2-mvb, do_compile)",
+      "action": "Check MVB_BUSBESCHREIBUNG; if set and the file exists, run mvbtrak2tsv.py on it with the native Python.",
+      "system_response": "Generates mvb-signale.tsv (signal list for process data) in ${B}; do_install copies it to /usr/share/idu2-mvb/.",
+      "components": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:do_compile",
+        "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:main"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:55-65",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:106-109",
+        "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:1-8"
+      ]
+    },
+    {
+      "step": 4,
+      "actor": "BitBake (recipe idu2-mvb, do_install)",
+      "action": "Install the service entry script (package path rewritten to nonarch_libdir with sed), the idu2mvb package with precompiled .pyc (checked-hash), README, systemd unit, udev rule, /etc/default/idu2-mvb and /etc/idu2-mvb/quellen.conf (CONFFILES).",
+      "system_response": "idu2-mvb package without the pytest suite; the service is not enabled via systemd but started through the udev rule for /dev/mvblli0.",
+      "components": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:do_install"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:67-104",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:118-119",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:11-13",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:89-90"
+      ]
+    },
+    {
+      "step": 5,
+      "actor": "BitBake (recipe myboard-lamp, do_install)",
+      "action": "Install Apache, MariaDB and PHP configuration, db-setup.sql, myboard-db-setup and its unit; copy ICN_SETUP_SQL to /usr/share/myboard-lamp/icn_setup.sql if the file exists.",
+      "system_response": "icn_setup.sql is only shipped in the image; it is imported on the device at runtime by myboard-db-setup (only when its sha256 changed).",
+      "components": [
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:do_install",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:52-72",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:23-45"
+      ]
+    },
+    {
+      "step": 6,
+      "actor": "BitBake (recipe icn-app, do_install)",
+      "action": "If ICN_APP_DIR is set, exists and is not empty, copy its content (excluding .git, .svn, *~) to /usr/share/icn-app/www without original ownership and set directories 0755 / files 0644; install the Apache alias /icn/ and icn-app-kiosk.service.",
+      "system_response": "Customer PHP application available under /icn/ in the image.",
+      "components": [
+        "recipes-httpd/icn-app/icn-app.bb:do_install"
+      ],
+      "evidence": [
+        "recipes-httpd/icn-app/icn-app.bb:43-63",
+        "recipes-httpd/icn-app/files/icn-app-apache.conf:8-18"
+      ]
+    },
+    {
+      "step": 7,
+      "actor": "BitBake (image myboard-image, do_rootfs)",
+      "action": "Assemble the rootfs from core-image-full-cmdline plus the image package list.",
+      "system_response": "Rootfs with kernel-modules, Xorg (modesetting/fbdev, xorg-conf-myboard), udev rules, getty-disable, packagegroup-pixy-mvb (MVB drivers, tools, idu2-mvb), nfs-utils, nfs-devmount, timesync-myboard, tzdata, myboard-lamp, php-cli, perl, myboard-web, streamd, myboard-tasten, firefox, matchbox-wm, browser-kiosk, myboard-webgui(-kiosk), icn-app and a list of diagnostic/system tools.",
+      "components": [
+        "recipes-extended/images/myboard-image.bb",
+        "recipes-core/packagegroups/packagegroup-pixy-mvb.bb"
+      ],
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:1",
+        "recipes-extended/images/myboard-image.bb:35-90",
+        "recipes-extended/images/myboard-image.bb:171-227",
+        "recipes-core/packagegroups/packagegroup-pixy-mvb.bb:14-22"
+      ]
+    },
+    {
+      "step": 8,
+      "actor": "BitBake (ROOTFS_POSTPROCESS_COMMAND oberflaeche_vorgabe)",
+      "action": "Evaluate MYBOARD_OBERFLAECHE (default 'icn'); fall back to 'web' if 'icn' is chosen but ICN_APP_DIR is missing or empty.",
+      "system_response": "Creates the multi-user.target.wants symlink only for the chosen kiosk unit (icn-app-kiosk.service or myboard-webgui-kiosk.service), removes it for the other, and writes /usr/lib/systemd/system-preset/90-myboard-oberflaeche.preset with 'enable'/'disable' lines so that the later 'systemctl preset-all' keeps the choice.",
+      "components": [
+        "recipes-extended/images/myboard-image.bb:oberflaeche_vorgabe"
+      ],
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:93-130"
+      ]
+    },
+    {
+      "step": 9,
+      "actor": "BitBake (ROOTFS_POSTPROCESS_COMMAND disable_getty_tty1, set_board_timezone)",
+      "action": "Remove getty@tty1 symlinks after preset-all; link /etc/localtime to Europe/Zurich and write /etc/timezone.",
+      "system_response": "tty1 is reserved for the kiosk UI; board timezone is Europe/Zurich.",
+      "components": [
+        "recipes-extended/images/myboard-image.bb:disable_getty_tty1",
+        "recipes-extended/images/myboard-image.bb:set_board_timezone"
+      ],
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:135-156"
+      ]
+    },
+    {
+      "step": 10,
+      "actor": "BitBake (wic)",
+      "action": "Create the disk image from WKS_FILE pixy1000-efi.wks with grub-efi as EFI provider.",
+      "system_response": "GPT image: /boot ESP 64 MiB (label boot, bootimg-efi, grub-efi, microcode initrd, ESP type GUID), / ext4 (label rootfs), /data ext4 512 MiB (label data); kernel command line 'rootwait console=ttyS0,115200 console=tty0 quiet'. Image types wic.gz (+ bmap) and ext4.",
+      "components": [
+        "files/wic/pixy1000-efi.wks",
+        "recipes-extended/images/myboard-image.bb"
+      ],
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:10-12",
+        "files/wic/pixy1000-efi.wks:20-31",
+        "build-conf/local.conf:169",
+        "build-conf/local.conf:314",
+        "build-conf/local.conf:323"
+      ]
+    },
+    {
+      "step": 11,
+      "actor": "BitBake",
+      "action": "Deploy the result.",
+      "system_response": "myboard-image-intel-corei7-64.rootfs.wic.gz in tmp/deploy/images/intel-corei7-64 (the artefact consumed by the installer image, UC-002).",
+      "components": [
+        "recipes-extended/images/myboard-installer.bb:installer_system_einpacken"
+      ],
+      "evidence": [
+        "recipes-extended/images/myboard-installer.bb:42",
+        "README.md:134"
+      ]
+    }
+  ],
+  "alternative_flows": [
+    {
+      "id": "A1",
+      "condition": "MVB_BUSBESCHREIBUNG is not set or the file does not exist.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "BitBake (idu2-mvb do_compile)",
+          "action": "Emit bbwarn 'MVB_BUSBESCHREIBUNG nicht gesetzt' or 'Busbeschreibung ... fehlt'.",
+          "system_response": "No mvb-signale.tsv is generated or installed; idu2-mvb runs without process data.",
+          "components": [
+            "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:do_compile"
+          ],
+          "evidence": [
+            "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:56-60",
+            "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:106-109",
+            "SETUP.md:48-50"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:43-44"
+      ]
+    },
+    {
+      "id": "A2",
+      "condition": "ICN_SETUP_SQL is not set or the file does not exist.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "BitBake (myboard-lamp do_install)",
+          "action": "Emit bbwarn '... Datenbank icn ohne die Tabellen des Applikationsingenieurs'.",
+          "system_response": "Image contains no icn_setup.sql; on the device database icn is created only with the layer's own tables.",
+          "components": [
+            "recipes-httpd/myboard-lamp/myboard-lamp.bb:do_install"
+          ],
+          "evidence": [
+            "recipes-httpd/myboard-lamp/myboard-lamp.bb:66-69",
+            "recipes-httpd/myboard-lamp/files/myboard-db-setup:44-45"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:37-38"
+      ]
+    },
+    {
+      "id": "A3",
+      "condition": "ICN_APP_DIR is not set, does not exist or is empty.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "BitBake (icn-app do_install)",
+          "action": "Emit bbwarn and install platzhalter.php as /usr/share/icn-app/www/index.php.",
+          "system_response": "/icn/ shows the page 'ICN-Applikation fehlt in diesem Image' with a link to /gui/.",
+          "components": [
+            "recipes-httpd/icn-app/icn-app.bb:do_install",
+            "recipes-httpd/icn-app/files/platzhalter.php"
+          ],
+          "evidence": [
+            "recipes-httpd/icn-app/icn-app.bb:53-56",
+            "recipes-httpd/icn-app/files/platzhalter.php:22-28"
+          ]
+        },
+        {
+          "step": 2,
+          "actor": "BitBake (oberflaeche_vorgabe)",
+          "action": "If MYBOARD_OBERFLAECHE = icn, emit bbwarn and switch the choice to 'web'.",
+          "system_response": "myboard-webgui-kiosk.service (mock-up /gui/) is enabled for boot instead of icn-app-kiosk.service.",
+          "components": [
+            "recipes-extended/images/myboard-image.bb:oberflaeche_vorgabe"
+          ],
+          "evidence": [
+            "recipes-extended/images/myboard-image.bb:104-112"
+          ]
+        }
+      ],
+      "evidence": [
+        "SETUP.md:48-50"
+      ]
+    },
+    {
+      "id": "A4",
+      "condition": "Developer builds the installer stick or the USB-only image instead of / in addition to the target image.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "Developer",
+          "action": "Run 'bitbake myboard-installer' (see UC-002) or 'bitbake myboard-image-usb' (see UC-003).",
+          "system_response": "myboard-installer builds myboard-image first (do_rootfs depends on myboard-image:do_image_complete) and embeds it; myboard-image-usb requires myboard-image.bb with a different WKS file.",
+          "components": [
+            "recipes-extended/images/myboard-installer.bb",
+            "recipes-extended/images/myboard-image-usb.bb"
+          ],
+          "evidence": [
+            "recipes-extended/images/myboard-installer.bb:37-39",
+            "recipes-extended/images/myboard-image-usb.bb:1-9",
+            "README.md:124-125"
+          ]
+        }
+      ],
+      "evidence": [
+        "README.md:128-131",
+        "README.md:152-153"
+      ]
+    }
+  ],
+  "error_flows": [
+    {
+      "id": "E1",
+      "condition": "MYBOARD_OBERFLAECHE has a value other than 'icn' or 'web'.",
+      "handling": "bbfatal \"MYBOARD_OBERFLAECHE: icn oder web - nicht '<wert>'\"; the image build fails.",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:110-114"
+      ]
+    },
+    {
+      "id": "E2",
+      "condition": "The sed rewrite of the package path \"/usr/lib/idu2-mvb\" in idu2-mvb.py did not take effect.",
+      "handling": "bbfatal 'idu2-mvb.py: Pfad des Pakets nicht gefunden (sed)'; recipe idu2-mvb and therefore the image fail.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:70-75"
+      ]
+    },
+    {
+      "id": "E3",
+      "condition": "Free space or inodes in TMPDIR, DL_DIR, SSTATE_DIR or /tmp fall below the thresholds.",
+      "handling": "BB_DISKMON_DIRS stops new tasks below 1 GB / 100K inodes (100 MB for /tmp) and halts below 100 MB / 1K inodes (10 MB for /tmp).",
+      "evidence": [
+        "build-conf/local.conf:222-230"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "text": "tmp/deploy/images/intel-corei7-64 contains myboard-image as wic.gz (with bmap because WIC_BMAP = 1) and ext4.",
+      "evidence": [
+        "build-conf/local.conf:169",
+        "build-conf/local.conf:314",
+        "build-conf/local.conf:323",
+        "recipes-extended/images/myboard-installer.bb:42"
+      ]
+    },
+    {
+      "text": "Exactly one of icn-app-kiosk.service / myboard-webgui-kiosk.service is enabled for multi-user.target in the image; both packages ship their unit with SYSTEMD_AUTO_ENABLE 'disable'.",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:115-128",
+        "recipes-httpd/icn-app/icn-app.bb:22-23",
+        "recipes-gui/myboard-webgui/myboard-webgui_1.0.bb:35-36"
+      ]
+    },
+    {
+      "text": "Board timezone is Europe/Zurich and getty@tty1 is not enabled.",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:146-156"
+      ]
+    },
+    {
+      "text": "Customer data in the image: mvb-signale.tsv (if bus description present), /usr/share/myboard-lamp/icn_setup.sql (if present, imported at first boot / on change), /usr/share/icn-app/www (application or placeholder).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:106-109",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:66-72",
+        "recipes-httpd/icn-app/icn-app.bb:43-56",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:1-14"
+      ]
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "Customer-owned artefacts (Busbeschreibung, icn_setup.sql, PHP application) must not be committed to the (public) repository; they live in ~/Embedded/private/ and are referenced only by path variables in local.conf.",
+      "source": "doc",
+      "evidence": [
+        "SETUP.md:38-39",
+        "build-conf/local.conf:337-343",
+        "recipes-httpd/icn-app/icn-app.bb:25-30"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "A missing private input never fails the build: the image is built with a warning, without process data, without the customer tables, or with a placeholder page respectively.",
+      "source": "code",
+      "evidence": [
+        "SETUP.md:48-50",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:56-60",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:66-69",
+        "recipes-httpd/icn-app/icn-app.bb:53-56"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "The boot UI is MYBOARD_OBERFLAECHE ∈ {icn, web} (recipe default 'icn', reference local.conf 'icn'); 'icn' is only honoured if ICN_APP_DIR is a non-empty directory, otherwise 'web'; any other value is fatal.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:98",
+        "recipes-extended/images/myboard-image.bb:104-114",
+        "build-conf/local.conf:365"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "A change of a private input triggers a rebuild of the consuming recipe (file-checksums on do_compile / do_install).",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:46-53",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:43-50",
+        "recipes-httpd/icn-app/icn-app.bb:33-41"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "Only meta-myboard is versioned in this repository; upstream layers are pinned to fixed commits documented in SETUP.md.",
+      "source": "doc",
+      "evidence": [
+        "SETUP.md:3-6",
+        "SETUP.md:54-63"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "The Pixy 1000 image boots 64-bit UEFI from a GPT disk via the fallback path EFI/BOOT/bootx64.efi (no EFI variables on the device); the ESP gets the EFI System Partition type GUID. The legacy-BIOS INC-100 variant is maintained on branch 'main'.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:3-12",
+        "files/wic/pixy1000-efi.wks:7-11",
+        "files/wic/pixy1000-efi.wks:17-20",
+        "files/wic/pixy1000-efi.wks:26"
+      ]
+    },
+    {
+      "id": "BR-007",
+      "rule": "The partition layout belongs to the image recipe (WKS_FILE), not to local.conf.",
+      "source": "config",
+      "evidence": [
+        "build-conf/local.conf:316-321",
+        "recipes-extended/images/myboard-image.bb:10"
+      ]
+    },
+    {
+      "id": "BR-008",
+      "rule": "Firefox ESR 140.x is used for the kiosk (built x11-only, without webrtc, with disable-sandboxed-libraries).",
+      "source": "config",
+      "evidence": [
+        "build-conf/local.conf:332-335",
+        "recipes-browser/firefox/firefox_%.bbappend:12-13"
+      ]
+    },
+    {
+      "id": "BR-009",
+      "rule": "The idu2-mvb pytest suite is not fetched by the recipe and does not end up in the image; the build does not run it.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:11-22"
+      ]
+    },
+    {
+      "id": "BR-010",
+      "rule": "Customer application files are packaged without VCS/editor leftovers (.git, .svn, *~), owned by root, directories 0755 and files 0644 (readable by php-fpm as nobody).",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/icn-app/icn-app.bb:47-52"
+      ]
+    }
+  ],
+  "data": [
+    {
+      "name": "MVB_BUSBESCHREIBUNG (customer bus description 'MVB (trak).txt')",
+      "store_or_interface": "IF-020",
+      "access": "read",
+      "fields": [
+        "$TELEGRAM",
+        "$SRCSIG",
+        "$SINKMEMB",
+        "description lines"
+      ],
+      "evidence": [
+        "build-conf/local.conf:343",
+        "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:10-16"
+      ]
+    },
+    {
+      "name": "ICN_SETUP_SQL (customer phpMyAdmin export)",
+      "store_or_interface": "IF-020",
+      "access": "read",
+      "fields": [
+        "CREATE TABLE statements of the Applikationsingenieur (e.g. icn_datafields, tb_menu, icn_dp_colors)"
+      ],
+      "evidence": [
+        "build-conf/local.conf:345-351",
+        "README.md:28-30",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:70-72"
+      ]
+    },
+    {
+      "name": "ICN_APP_DIR (customer PHP application directory)",
+      "store_or_interface": "IF-020",
+      "access": "read",
+      "fields": [
+        "index.php at the top",
+        "further application files"
+      ],
+      "evidence": [
+        "build-conf/local.conf:353-360",
+        "recipes-httpd/icn-app/icn-app.bb:45-52"
+      ]
+    },
+    {
+      "name": "mvb-signale.tsv (generated signal list)",
+      "store_or_interface": "DS-009",
+      "access": "write",
+      "fields": [
+        "port",
+        "telegramm",
+        "quelle",
+        "zyklus_ms",
+        "port_bytes",
+        "signal",
+        "..."
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:101",
+        "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:214",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:62-63"
+      ]
+    }
+  ],
+  "interfaces_used": [
+    "IF-020"
+  ],
+  "modules": [
+    "MOD-001",
+    "MOD-002",
+    "MOD-003",
+    "MOD-004",
+    "MOD-011",
+    "MOD-013",
+    "MOD-015",
+    "MOD-016",
+    "MOD-020",
+    "MOD-022"
+  ],
+  "related_ufs": [
+    "UF-002"
+  ],
+  "non_functional": [
+    {
+      "aspect": "Security",
+      "observation": "The reference local.conf adds 'allow-empty-password empty-root-password allow-root-login post-install-logging serial-autologin-root' plus 'package-management ssh-server-openssh' to every image, i.e. root without password via SSH and serial autologin.",
+      "evidence": [
+        "build-conf/local.conf:168",
+        "build-conf/local.conf:170"
+      ]
+    },
+    {
+      "aspect": "Build resources",
+      "observation": "Firefox is compiled with 3 mach jobs for a 4-core / 15 GB build host; disable-sandboxed-libraries avoids building wasi-sdk (hours of build time) at the cost of the extra library sandbox.",
+      "evidence": [
+        "recipes-browser/firefox/firefox_%.bbappend:8-13",
+        "recipes-browser/firefox/firefox_%.bbappend:15-22"
+      ]
+    },
+    {
+      "aspect": "Disk usage on build host",
+      "observation": "rm_work deletes tmp/work after each recipe because /home ran full (2 GB free on 2026-10-20).",
+      "evidence": [
+        "build-conf/local.conf:326-330"
+      ]
+    },
+    {
+      "aspect": "Reproducibility",
+      "observation": "idu2-mvb .pyc files are precompiled with --invalidation-mode checked-hash for reproducibility and because /usr is read-only at runtime (ProtectSystem=strict).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:78-85"
+      ]
+    },
+    {
+      "aspect": "Licensing",
+      "observation": "Recipe icn-app is declared LICENSE = CLOSED because it packages the customer's application.",
+      "evidence": [
+        "recipes-httpd/icn-app/icn-app.bb:7-9"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "Applikationsingenieur",
+      "definition": "The customer's application engineer who owns the database export icn_setup.sql and the PHP web application shown under /icn/.",
+      "evidence": [
+        "SETUP.md:25-26",
+        "SETUP.md:35-38",
+        "README.md:13-17"
+      ]
+    },
+    {
+      "term": "Busbeschreibung (\"MVB (trak).txt\")",
+      "definition": "Customer document describing the vehicle's MVB telegrams and signals; input for generating the idu2-mvb signal list at build time.",
+      "evidence": [
+        "SETUP.md:30-32",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:38-43"
+      ]
+    },
+    {
+      "term": "Oberfläche (MYBOARD_OBERFLAECHE)",
+      "definition": "The UI shown on the display after boot: 'icn' = customer application in the Firefox kiosk (/icn/), 'web' = mock-up UI in the Firefox kiosk (/gui/).",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:93-98"
+      ]
+    },
+    {
+      "term": "Platzhalterseite",
+      "definition": "Placeholder page installed as /icn/index.php when the image is built without the customer application.",
+      "evidence": [
+        "recipes-httpd/icn-app/icn-app.bb:29",
+        "recipes-httpd/icn-app/files/platzhalter.php:1-3"
+      ]
+    },
+    {
+      "term": "wrynose",
+      "definition": "Yocto/OpenEmbedded release series the layer declares compatibility with.",
+      "evidence": [
+        "conf/layer.conf:15",
+        "SETUP.md:56"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UC001-01",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "non_functional.Security / preconditions",
+      "question": "Is the reference build configuration (empty root password, root login, serial root autologin, SSH server, package management) also the configuration for images delivered to vehicles, or is a separate production configuration required?",
+      "context": "build-conf/local.conf:168-170 adds these features to every image; there is no second (production) configuration in the repo. myboard-installer overrides EXTRA_IMAGE_FEATURES but still allows empty root password.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Lab/development only; a hardened production configuration must be defined",
+          "consequence": "Specs need a separate production image profile (passwords, SSH policy, no autologin)."
+        },
+        {
+          "id": "B",
+          "text": "Same configuration in the field",
+          "consequence": "Security requirements must explicitly accept unauthenticated root access on the device."
+        },
+        {
+          "id": "C",
+          "text": "Field images built by the customer with their own local.conf",
+          "consequence": "Layer only documents the lab configuration; build handover requirements needed."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "The configuration is the Yocto 'debug-tweaks' equivalent and is inconsistent with the train-bus control capabilities of the device (see GAP-009)."
+    },
+    {
+      "id": "Q-UC001-02",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "postconditions / traceability",
+      "question": "Must an image record which versions of the private customer inputs (bus description, icn_setup.sql, PHP application) it was built from?",
+      "context": "The recipes only track the inputs for rebuild (file-checksums); nothing in the image identifies the input versions. The installer only records the image file name as version (myboard-installer.bb:48).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Yes, embed checksums/versions of all private inputs in the image (e.g. /etc/os-release or a manifest)",
+          "consequence": "Small recipe change; field units become traceable to customer document versions."
+        },
+        {
+          "id": "B",
+          "text": "No, traceability via build logs on the build host is sufficient",
+          "consequence": "Field diagnosis depends on the build host archive."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Signal lists and DB schema directly affect bus behaviour; field units should be attributable to the customer document revisions."
+    },
+    {
+      "id": "Q-UC001-03",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "preconditions.yocto_release",
+      "question": "Which Yocto release is authoritative: 'wrynose' only, or 'scarthgap / wrynose' as stated in SETUP.md?",
+      "context": "SETUP.md:8 names 'scarthgap / wrynose'; conf/layer.conf:17 declares only 'wrynose'; poky 'my-scarthgap' is listed as optional and not in bblayers.conf (SETUP.md:62-67).",
+      "options": [
+        {
+          "id": "A",
+          "text": "wrynose only; fix SETUP.md",
+          "consequence": "Documentation consistent with LAYERSERIES_COMPAT."
+        },
+        {
+          "id": "B",
+          "text": "Both releases must be supported",
+          "consequence": "LAYERSERIES_COMPAT and testing must cover scarthgap too."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "LAYERSERIES_COMPAT is the binding statement and all pinned layers use wrynose branches."
+    },
+    {
+      "id": "Q-UC001-04",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "postconditions.artefacts",
+      "question": "Which output formats are required? SETUP.md:120 mentions '.wic / .img.bz2', but img.bz2 is commented out in myboard-image.bb:14-21; actual types are wic.gz (+bmap) and ext4.",
+      "context": "Documentation vs recipe mismatch.",
+      "options": [
+        {
+          "id": "A",
+          "text": "wic.gz + bmap (+ ext4) as today; update SETUP.md",
+          "consequence": "Docs match build."
+        },
+        {
+          "id": "B",
+          "text": "img.bz2 is still needed",
+          "consequence": "Re-enable IMAGE_CMD:img in the recipe."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "The installer consumes .rootfs.wic.gz (myboard-installer.bb:42)."
+    },
+    {
+      "id": "Q-UC001-05",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "error_flows / quality gates",
+      "question": "Should the build (or a CI job) run the idu2-mvb pytest suite and the offline driver replay test as a quality gate?",
+      "context": "The recipe explicitly does not fetch the tests (idu2-mvb_1.0.bb:11-13); tm_replay is only optional in the image (myboard-image.bb:53-54); no CI configuration exists outside the excluded .github/ (GAP-012).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Run tests in a do_test/ptest or CI step before image creation",
+          "consequence": "Regressions in bus logic are caught before images are produced."
+        },
+        {
+          "id": "B",
+          "text": "Manual test runs are sufficient",
+          "consequence": "Image correctness depends on developer discipline."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "idu2-mvb writes to a safety-relevant train bus; automated regression checks are low-cost."
+    },
+    {
+      "id": "Q-UC001-06",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "preconditions.machine",
+      "question": "Is MACHINE 'intel-corei7-64' the intended final machine, and is conf/machine/myboard.conf obsolete?",
+      "context": "local.conf:40 selects intel-corei7-64; the layer's own machine file is not used and targets legacy BIOS (GAP-003); README.md:3-5 still names the Bay Trail CPU (GAP-002).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep intel-corei7-64, remove/archive myboard.conf and fix README",
+          "consequence": "Single, consistent machine definition."
+        },
+        {
+          "id": "B",
+          "text": "Introduce a dedicated pixy1000 machine config",
+          "consequence": "Machine-specific settings (WKS, kernel fragments) move into conf/machine."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "All Pixy 1000 artefacts (wks, kernel fragments) already work with intel-corei7-64."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "README.md",
+      "SETUP.md",
+      "conf/layer.conf",
+      "build-conf/local.conf",
+      "build-conf/bblayers.conf",
+      "recipes-extended/images/myboard-image.bb",
+      "recipes-extended/images/myboard-installer.bb",
+      "recipes-extended/images/myboard-image-usb.bb",
+      "recipes-core/packagegroups/packagegroup-pixy-mvb.bb",
+      "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb",
+      "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py",
+      "recipes-httpd/icn-app/icn-app.bb",
+      "recipes-httpd/icn-app/files/icn-app-apache.conf",
+      "recipes-httpd/icn-app/files/platzhalter.php",
+      "recipes-httpd/myboard-lamp/myboard-lamp.bb",
+      "recipes-httpd/myboard-lamp/files/myboard-db-setup",
+      "recipes-gui/myboard-webgui/myboard-webgui_1.0.bb",
+      "recipes-browser/firefox/firefox_%.bbappend",
+      "files/wic/pixy1000-efi.wks"
+    ],
+    "statements_total": 59,
+    "statements_with_evidence": 59
+  }
+}

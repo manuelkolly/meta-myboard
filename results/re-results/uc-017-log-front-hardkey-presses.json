@@ -1,0 +1,703 @@
+{
+  "schema_version": "1.0",
+  "id": "UC-017",
+  "title": "Log front hardkey presses into the database",
+  "status": "draft",
+  "priority": "medium",
+  "summary": "The service myboard-tasten reads key events of the 32 front hardkeys (reported by the system controller as a USB keyboard) directly from /dev/input/event* without grabbing the device, and writes one row per key press into icn.tasten immediately on press; release time and hold duration are added on release. Rows are enriched with label and position P41,n from the default key map. While MariaDB is unreachable, presses are buffered in memory (max 10000) and written later; the table is truncated to the newest 100000 ids every 600 s.",
+  "actors": [
+    {
+      "name": "Operator pressing front hardkeys",
+      "type": "human",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:2-12"
+      ]
+    },
+    {
+      "name": "System controller / Pixy key panel (USB HID keyboard)",
+      "type": "external",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:4-6",
+        "recipes-kernel/linux/linux-intel/pixy1000-hw.cfg:21-28"
+      ]
+    },
+    {
+      "name": "myboard-tasten.service (systemd service, user tasten)",
+      "type": "system",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:1-19",
+        "recipes-extended/myboard-tasten/myboard-tasten_1.0.bb:16-25"
+      ]
+    },
+    {
+      "name": "MariaDB (database icn)",
+      "type": "system",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:174-179",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:91-104"
+      ]
+    }
+  ],
+  "trigger": {
+    "description": "An EV_KEY event with value 1 (press) or 0 (release) arrives on an opened input device; value 2 (auto-repeat while holding) is ignored.",
+    "evidence": [
+      "recipes-extended/myboard-tasten/files/myboard-tasten.py:279-282",
+      "recipes-extended/myboard-tasten/files/myboard-tasten.py:139-160"
+    ]
+  },
+  "preconditions": [
+    {
+      "text": "myboard-tasten is installed in the image and its service is enabled (WantedBy=multi-user.target), started after mysqld.service and myboard-db-setup.service (ordering only, no Requires).",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:71-72",
+        "recipes-extended/myboard-tasten/myboard-tasten_1.0.bb:18-19",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:4-5",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:18-19"
+      ]
+    },
+    {
+      "text": "The service runs as system user tasten with supplementary group input, giving read access to /dev/input/event*.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:10-14",
+        "recipes-extended/myboard-tasten/myboard-tasten_1.0.bb:23-25"
+      ]
+    },
+    {
+      "text": "Table icn.tasten and the unix_socket DB user 'tasten'@'localhost' with SELECT, INSERT, UPDATE, DELETE on icn.tasten exist (created by db-setup.sql via myboard-db-setup, see UC-020).",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:91-104",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:115-117",
+        "recipes-extended/myboard-tasten/myboard-tasten_1.0.bb:35-36"
+      ]
+    },
+    {
+      "text": "An input device exists whose key capability bitmap contains KEY_1, KEY_F1 and KEY_UP (or devices are fixed with --geraet).",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:75-76",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:95-117",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:248-249"
+      ]
+    }
+  ],
+  "main_flow": [
+    {
+      "step": 1,
+      "actor": "myboard-tasten.service",
+      "action": "Start /usr/bin/myboard-tasten; parse options --db-socket (default /var/lib/mysql/mysql.sock), --geraet (repeatable), --behalten (default 100000); install SIGTERM/SIGINT handlers.",
+      "system_response": "Logs 'myboard-tasten: Hardkeys der Front -> icn.tasten' to the journal; if PyMySQL cannot be imported, logs that keys are only reported in the journal.",
+      "components": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:main",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.__init__"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:9",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:217-244",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:133-137",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:39"
+      ]
+    },
+    {
+      "step": 2,
+      "actor": "myboard-tasten",
+      "action": "Every 3 s (NEU_SUCHEN) scan /sys/class/input/event*/device/capabilities/key and name; select devices whose bitmap has KEY_1 (2), KEY_F1 (59) and KEY_UP (103).",
+      "system_response": "Each new matching device is opened read-only, non-blocking (no grab) and logged as 'lese <path> (<name>)'; open failures are logged and skipped.",
+      "components": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:tastaturen",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:main"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:40-43",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:95-117",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:245-260",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:6-8"
+      ]
+    },
+    {
+      "step": 3,
+      "actor": "Operator",
+      "action": "Presses a front hardkey.",
+      "system_response": "The kernel delivers struct input_event (llHHi) records; select() returns the readable fd (timeout 1.0 s, 0.5 s while DB is disturbed); up to 64 events are read and EV_KEY events are passed on with the device name.",
+      "components": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:main"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:41-42",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:261-282"
+      ]
+    },
+    {
+      "step": 4,
+      "actor": "myboard-tasten",
+      "action": "On value 1 (press): compute kernel timestamp in microseconds, look up keycode in FRONT map (label, position P41,n, sent character, HID usage ID, kernel name); unknown codes get empty label/position/character, NULL HID and 'KEY_<code>'.",
+      "system_response": "A press record is stored in the pressed map keyed by (device, keycode) and appended to the write queue (device name truncated to 80 chars).",
+      "components": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.ereignis",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:FRONT"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:139-152",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:48-74"
+      ]
+    },
+    {
+      "step": 5,
+      "actor": "myboard-tasten",
+      "action": "After each select cycle call schreiben(): connect (if needed) via unix socket to database icn as the effective Linux user name, utf8mb4, autocommit, connect timeout 5 s, read/write timeout 10 s.",
+      "system_response": "Each queued press is inserted into icn.tasten (gedrueckt, losgelassen, dauer_ms, taste, position, zeichen, hid, keycode, kernel_name, geraet); the auto-increment id is remembered.",
+      "components": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.schreiben",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:SQL_DRUCK"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:168-185",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:78-81",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:283"
+      ]
+    },
+    {
+      "step": 6,
+      "actor": "Operator",
+      "action": "Releases the key (value 0).",
+      "system_response": "The press record is removed from the pressed map and gets the release timestamp; if it was already inserted (id known) it is queued for update.",
+      "components": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.ereignis"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:153-159"
+      ]
+    },
+    {
+      "step": 7,
+      "actor": "myboard-tasten",
+      "action": "In the next schreiben() run update the row: losgelassen and dauer_ms = round((release - press) / 1000) ms.",
+      "system_response": "UPDATE tasten SET losgelassen, dauer_ms WHERE id = <id>.",
+      "components": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.zeile",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:SQL_LOS"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:162-166",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:186-190",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:82"
+      ]
+    },
+    {
+      "step": 8,
+      "actor": "myboard-tasten",
+      "action": "If more than 600 s passed since the last truncation (also on the first successful write), read MAX(id) and delete rows with id <= MAX(id) - behalten.",
+      "system_response": "icn.tasten keeps at most the newest 'behalten' (default 100000) ids.",
+      "components": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.schreiben"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:45",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:132",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:191-197"
+      ]
+    }
+  ],
+  "alternative_flows": [
+    {
+      "id": "A1",
+      "condition": "Key is released before the press row was written (DB unavailable or same cycle).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-tasten",
+          "action": "Release sets 'los' on the queued record but does not queue an update because id is None.",
+          "system_response": "When the press is inserted later, the row already contains losgelassen and dauer_ms.",
+          "components": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.ereignis",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.zeile"
+          ],
+          "evidence": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:157-159",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:162-166"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:153-166"
+      ]
+    },
+    {
+      "id": "A2",
+      "condition": "Key is held (auto-repeat, value 2).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-tasten",
+          "action": "Repeat events are ignored.",
+          "system_response": "No additional row; hold time is reflected in dauer_ms.",
+          "components": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.ereignis"
+          ],
+          "evidence": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:160",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:11-12"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:160"
+      ]
+    },
+    {
+      "id": "A3",
+      "condition": "Another keyboard (e.g. plugged via USB) that also has KEY_1, KEY_F1 and KEY_UP is connected.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-tasten",
+          "action": "Device is detected within 3 s and opened; its presses are logged like front keys.",
+          "system_response": "Rows carry the device name in geraet; keys not in FRONT get empty position. Keys whose codes are in FRONT get the front label/position even though they come from another keyboard.",
+          "components": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:tastaturen",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:Tasten.ereignis"
+          ],
+          "evidence": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:17-19",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:143-147",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:246-260"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:17-19"
+      ]
+    },
+    {
+      "id": "A4",
+      "condition": "Option --geraet PATH is given (testing).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-tasten",
+          "action": "Only the given device paths are opened; sysfs discovery is skipped.",
+          "system_response": "geraet column contains the basename of the path (e.g. event4).",
+          "components": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:main"
+          ],
+          "evidence": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:23",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:224-225",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:248-249"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:248-249"
+      ]
+    },
+    {
+      "id": "A5",
+      "condition": "Service receives SIGTERM or SIGINT.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-tasten",
+          "action": "Loop ends; a final schreiben() is attempted, all device fds are closed.",
+          "system_response": "Exit code 0.",
+          "components": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:main"
+          ],
+          "evidence": [
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:233-239",
+            "recipes-extended/myboard-tasten/files/myboard-tasten.py:285-288"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:233-239"
+      ]
+    }
+  ],
+  "error_flows": [
+    {
+      "id": "E1",
+      "condition": "MariaDB not reachable or any DB error during schreiben().",
+      "handling": "Connection is closed and dropped, next attempt after 5 s (WARTEN); the first failure is logged once ('Drucke bleiben im Speicher'); presses stay queued. On recovery 'MariaDB wieder erreichbar' is logged, with the number of discarded presses if any.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:44",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:171-172",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:198-214",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:26-27"
+      ]
+    },
+    {
+      "id": "E2",
+      "condition": "More than 10000 presses queued (OFFEN_MAX) while the DB is unavailable.",
+      "handling": "The oldest queued press is dropped and counted in 'verworfen'.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:46",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:149-152"
+      ]
+    },
+    {
+      "id": "E3",
+      "condition": "Input device disappears (read returns no data / non-EAGAIN error, e.g. USB unplugged).",
+      "handling": "Logged as '<path> (<name>) verschwunden', fd closed and removed; rediscovery every 3 s. Pending presses of that device are not released (row keeps losgelassen NULL).",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:268-278",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:153-156"
+      ]
+    },
+    {
+      "id": "E4",
+      "condition": "PyMySQL not installed.",
+      "handling": "Logged at start; schreiben() returns immediately, so presses accumulate in memory up to 10000 and are never written. Individual presses are not logged to the journal by the code.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:133-137",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:169-170",
+        "recipes-extended/myboard-tasten/myboard-tasten_1.0.bb:36"
+      ]
+    },
+    {
+      "id": "E5",
+      "condition": "Invalid command-line option.",
+      "handling": "Usage line logged, exit code 2; a non-integer --behalten raises an unhandled ValueError. Service restarts on failure after 5 s.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:226-231",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:15-16"
+      ]
+    },
+    {
+      "id": "E6",
+      "condition": "Release event without a recorded press (e.g. key held while service started).",
+      "handling": "Ignored.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:154-156"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "text": "One row per key press exists in icn.tasten with press time (DATETIME(3), kernel time in local time zone); after release, losgelassen and dauer_ms are set (NULL = still pressed).",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:85-95",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:89-92"
+      ]
+    },
+    {
+      "text": "The key event is still delivered to other consumers (Firefox / UI), because the device is not grabbed.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:6-8",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:255",
+        "recipes-extended/myboard-tasten/myboard-tasten_1.0.bb:5-6"
+      ]
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "Exactly one row per key press; auto-repeat while holding does not create a new row.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:10-12",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:160"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "The row is written immediately on press; release time and duration are added on release.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:10-11",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:85-87"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "Label (taste) and position (P41,n) come from the default key map of the INC-100 FW User Manual 5.11 Figure 8 (32 keys: 16 function/arrow keys P41,0-15, digits 1-9 P41,16-24, 0 P41,25, F1-F6 P41,26-31). If the system controller mapping (parameter 41) was changed, taste/position are wrong; zeichen, keycode and kernel_name show what was really received.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:14-17",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:48-74"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "An input device is treated as a key panel only if it supports KEY_1, KEY_F1 and KEY_UP.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:75-76",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:113-116"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "Retention: at most 100000 rows (configurable with --behalten), enforced every 600 s by deleting ids <= MAX(id) - behalten.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:24",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:191-197",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:89-90"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "While the DB is unavailable, at most 10000 presses are buffered in RAM; older ones are discarded; buffer is lost on service restart.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:46",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:128-131",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:149-152"
+      ]
+    },
+    {
+      "id": "BR-007",
+      "rule": "dauer_ms is the hold duration rounded to whole milliseconds from kernel timestamps.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:140",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:164"
+      ]
+    }
+  ],
+  "data": [
+    {
+      "name": "icn.tasten",
+      "store_or_interface": "DS-007",
+      "access": "read-write",
+      "fields": [
+        "id",
+        "gedrueckt",
+        "losgelassen",
+        "dauer_ms",
+        "taste",
+        "position",
+        "zeichen",
+        "hid",
+        "keycode",
+        "kernel_name",
+        "geraet"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:91-104",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:78-82",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:193-197"
+      ]
+    },
+    {
+      "name": "Front key panel input events (struct input_event)",
+      "store_or_interface": "IF-014",
+      "access": "read",
+      "fields": [
+        "tv_sec",
+        "tv_usec",
+        "type",
+        "code",
+        "value"
+      ],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:41-42",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:279-282"
+      ]
+    },
+    {
+      "name": "MariaDB unix socket connection as user tasten",
+      "store_or_interface": "IF-011",
+      "access": "read-write",
+      "fields": [],
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:174-179",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:116-117"
+      ]
+    }
+  ],
+  "interfaces_used": [
+    "IF-014",
+    "IF-011"
+  ],
+  "modules": [
+    "MOD-023",
+    "MOD-016"
+  ],
+  "related_ufs": [
+    "UF-021"
+  ],
+  "non_functional": [
+    {
+      "aspect": "Availability / resilience",
+      "observation": "Service runs without DB and retries every 5 s; Restart=on-failure with 5 s delay; new/replugged devices detected within 3 s.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:43-44",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:4-5",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:15-16"
+      ]
+    },
+    {
+      "aspect": "Security",
+      "observation": "Least privilege: dedicated system user tasten without home/shell, DB login via unix_socket only, grants limited to icn.tasten. All local unix_socket user 'nobody' (php-fpm) can SELECT icn.* including tasten.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/myboard-tasten_1.0.bb:21-25",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:112-117"
+      ]
+    },
+    {
+      "aspect": "Timestamp accuracy",
+      "observation": "Timestamps are kernel event times converted with the system local time zone; correctness depends on the system clock (no RTC battery / NTP only from build host, see GAP-015).",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:89-92",
+        "recipes-core/timesync-myboard/files/10-myboard-ntp.conf:1-6"
+      ]
+    },
+    {
+      "aspect": "Storage",
+      "observation": "icn.tasten is InnoDB (persistent on the CFast); every press causes an autocommit INSERT and an UPDATE.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:104",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:177",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:181-190"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "Hardkeys / Tasten der Front",
+      "definition": "The 32 keys around the screen, reported by the system controller as a USB keyboard.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:2-6"
+      ]
+    },
+    {
+      "term": "Position P41,n",
+      "definition": "Key position index n (0..31) in the system controller key map parameter 41 per INC-100 FW User Manual 5.11 Figure 8.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:14-16",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:50-74"
+      ]
+    },
+    {
+      "term": "gedrueckt / losgelassen / dauer_ms",
+      "definition": "Press time, release time (NULL = still pressed) and hold duration in ms of a key press row.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:85-95"
+      ]
+    },
+    {
+      "term": "zeichen",
+      "definition": "Character/key name actually sent by the key (e.g. 'F1', 'Up', 'm').",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:98"
+      ]
+    },
+    {
+      "term": "verworfen",
+      "definition": "Counter of key presses discarded because the in-memory buffer overflowed while MariaDB was unavailable.",
+      "evidence": [
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:131",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.py:150-152"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UC017-01",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "postconditions / consumers",
+      "question": "Who consumes icn.tasten and for what business purpose (audit trail, usage statistics, input to the customer application)?",
+      "context": "No reader of icn.tasten exists in the repo; only the README shows a manual SELECT. 'nobody' (PHP) has SELECT on icn.*, so the out-of-tree customer app /icn/ could read it.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Diagnostics/audit only (manual queries)",
+          "consequence": "No functional coupling; retention and accuracy requirements are low."
+        },
+        {
+          "id": "B",
+          "text": "Input for the customer application (/icn/)",
+          "consequence": "Latency, completeness and mapping correctness become functional requirements."
+        },
+        {
+          "id": "C",
+          "text": "Evidence for train operation (legal/forensic)",
+          "consequence": "Time accuracy, loss-free buffering and retention must be specified."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "README documents only manual inspection (README.md:102-103); confirm with product owner."
+    },
+    {
+      "id": "Q-UC017-02",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "error_flows.E4",
+      "question": "Without PyMySQL the service logs 'Tasten werden nur im Journal gemeldet', but the code never logs individual presses. Is journal logging of presses intended?",
+      "context": "myboard-tasten.py:137 message vs Tasten.ereignis (139-160) without log call; schreiben() returns early when pymysql is missing (169-170).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Add journal logging of presses when DB driver is missing",
+          "consequence": "Code change; behaviour matches message."
+        },
+        {
+          "id": "B",
+          "text": "Correct the message (no logging)",
+          "consequence": "Documentation fix only; RDEPENDS guarantees python3-pymysql anyway."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "python3-pymysql is a runtime dependency (myboard-tasten_1.0.bb:36), so the branch is practically unreachable on the image."
+    },
+    {
+      "id": "Q-UC017-03",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "business_rules.BR-005",
+      "question": "Retention is id-based (MAX(id) - behalten), not row-count based, and applied only every 600 s. Is temporary exceedance of 100000 rows acceptable?",
+      "context": "myboard-tasten.py:191-197; table comment says 'Hoechstens 100000 Zeilen' (db-setup.sql:89-90).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Accept as is",
+          "consequence": "Table may exceed limit by presses within 10 min."
+        },
+        {
+          "id": "B",
+          "text": "Specify strict limit",
+          "consequence": "Truncate per insert; more DB load."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Press rates are low; deviation is negligible."
+    },
+    {
+      "id": "Q-UC017-04",
+      "severity": "informational",
+      "issue": "MISSING",
+      "field": "error_flows.E3",
+      "question": "Should rows of keys still held when the device disappears or the service stops be closed (losgelassen set) or stay NULL?",
+      "context": "On device loss or SIGTERM, entries in the pressed map are discarded without update (myboard-tasten.py:274-278, 285-288).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Leave NULL (current behaviour)",
+          "consequence": "NULL means 'still pressed' although device is gone."
+        },
+        {
+          "id": "B",
+          "text": "Set release time at loss",
+          "consequence": "Duration approximated; consistent data."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Rare event; current behaviour documented in schema comment (db-setup.sql:87)."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-extended/myboard-tasten/files/myboard-tasten.py",
+      "recipes-extended/myboard-tasten/files/myboard-tasten.service",
+      "recipes-extended/myboard-tasten/myboard-tasten_1.0.bb",
+      "recipes-httpd/myboard-lamp/files/db-setup.sql",
+      "recipes-kernel/linux/linux-intel/pixy1000-hw.cfg",
+      "recipes-extended/images/myboard-image.bb",
+      "README.md",
+      "recipes-core/timesync-myboard/files/10-myboard-ntp.conf"
+    ],
+    "statements_total": 54,
+    "statements_with_evidence": 54
+  }
+}

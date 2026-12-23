@@ -1,0 +1,729 @@
+{
+  "schema_version": "1.0",
+  "id": "UC-008",
+  "title": "Keep the display present on the MVB as IDU1/IDU2 (life sign and source ports)",
+  "status": "draft",
+  "priority": "high",
+  "summary": "While running, idu2-mvb keeps the display present on the MVB in its role: it registers the role's device address (IDU2 240/F0H, IDU1 238/EEH), sends the role's source ports (IDU2 491/492/498, IDU1 481/488/489) every port cycle (256 or 1024 ms) and immediately after any change, and increments the life sign XMVBLifeSig (CARD16 big-endian at byte 0 of the first port) once per --takt (default 1 s). Consumers FLG1N, FLG2N and the other IDU read the life sign; without a running life sign the IDU is regarded as absent. On stop or error the device is taken off the bus.",
+  "actors": [
+    {
+      "name": "idu2-mvb service",
+      "type": "system",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:1-19",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:1-13"
+      ]
+    },
+    {
+      "name": "MVB bus master (polls source ports in their cycle)",
+      "type": "external",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:40-42"
+      ]
+    },
+    {
+      "name": "FLG1N, FLG2N and the other IDU (life-sign consumers)",
+      "type": "external",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/README.md:40-44",
+        "recipes-kernel/pixy-mvb/README.md:406-409"
+      ]
+    },
+    {
+      "name": "DIA1 (diagnostic computer, device 46 = 0x2E)",
+      "type": "external",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dds.py:30",
+        "recipes-extended/idu2-mvb/files/README.md:43-44"
+      ]
+    }
+  ],
+  "trigger": {
+    "description": "Successful start of idu2-mvb (UC-007); afterwards time-driven: life sign every --takt seconds (default 1 s), each source port at its cycle time (256 ms or 1024 ms) and immediately after any value change.",
+    "evidence": [
+      "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:206-231",
+      "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:315-329",
+      "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:254-293",
+      "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:33-36"
+    ]
+  },
+  "preconditions": [
+    {
+      "text": "/dev/mvblli0 is open by idu2-mvb and the start role is determined (UC-007, UC-009).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:79-98"
+      ]
+    },
+    {
+      "text": "No other device on the bus uses the same role (address/ports); documented as an operating rule for IDU1.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:10-11",
+        "recipes-extended/idu2-mvb/files/README.md:35-36"
+      ]
+    }
+  ],
+  "main_flow": [
+    {
+      "step": 1,
+      "actor": "idu2-mvb",
+      "action": "Select role parameters from ROLLEN: IDU1 = address 0xEE, life-sign port (481, 8 byte, 256 ms), further ports (488, 8 byte, 1024 ms) and (489, 16 byte, 1024 ms); IDU2 = address 0xF0, life-sign port (491, 4 byte, 256 ms), further ports (492, 8 byte, 256 ms) and (498, 16 byte, 1024 ms).",
+      "system_response": "Address, life-sign port and further source ports known.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:ROLLEN",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.teile_einrichten"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:30-36",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:96-98"
+      ]
+    },
+    {
+      "step": 2,
+      "actor": "idu2-mvb",
+      "action": "Create Quellen with one zero-filled buffer per source port (life-sign port plus the further ports unless --nur-lebenszeichen) and the role's 'schreiben' signals located in these ports; every port is due immediately.",
+      "system_response": "Source-port buffers ready; all signal values 0 / not pressed.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:Quellen.__init__"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:110-114",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:55-63",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:30-38"
+      ]
+    },
+    {
+      "step": 3,
+      "actor": "idu2-mvb",
+      "action": "Write life sign value 0 (big-endian uint16 at byte 0 of the life-sign port), then apply fixed values: first NAME=WERT lines of /etc/idu2-mvb/quellen.conf, then --wert options; each result is logged ('--wert NAME=WERT: gesetzt' or reason).",
+      "system_response": "Delivered quellen.conf sets IDU2-XScreenNum=1, IDU2-XSWVersion=2, IDU1-XScreenNum=1, IDU1-XSWVersion=2; signals of the other role are rejected with a journal line.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:Quellen.lebenszeichen",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:feste_werte_lesen",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:feste_werte_setzen"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:115-118",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:73-75",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:296-324",
+        "recipes-extended/idu2-mvb/files/quellen.conf:20-28"
+      ]
+    },
+    {
+      "step": 4,
+      "actor": "idu2-mvb",
+      "action": "Register on the bus via Mvb.einrichten: WRITE_DEV_ADDR(address); HWINIT(pb_mwd 0, ownership 1, ts_type 1, 0xFFF, 0xFFF, 0); MD_CONF(0xFFFF = EF1, else 0 = EF0); PD_CONF with all source ports (type 2) and sink ports (type 1, sorted); initial pd_write of every source port; WRITE_CONTROL(address, 43, 0x03 clear counters | 0x08 line A if single-line); WRITE_DSW((0x1000<<16)|0x1000) if MD bit wanted; START.",
+      "system_response": "Controller runs with the role's address; source ports become active with their first write.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:Mvb.einrichten",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:Mvb.pd_write"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:25-38",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:80-107",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:126-132",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:120-125",
+        "recipes-kernel/pixy-mvb/ABI.md:196-212"
+      ]
+    },
+    {
+      "step": 5,
+      "actor": "idu2-mvb",
+      "action": "Main loop: wait in select() on the control socket and the DB wake-up pipe until the next deadline (source ports, life sign, message pick-up, sink ports), at most 0.1 s.",
+      "system_response": "Loop wakes at least every 100 ms.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.warten"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:51-52",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:233-250"
+      ]
+    },
+    {
+      "step": 6,
+      "actor": "idu2-mvb",
+      "action": "Pick up received message frames from the driver ring every --md-takt ms (default 64) or every --md-takt-dds ms (default 50) while a DDS query or DIA1 connection is open, also without a query (otherwise the ring overflows).",
+      "system_response": "Frames from DIA1 handled; foreign frames counted.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.messages_abholen"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:25-29",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:287-313",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dds.py:35-36"
+      ]
+    },
+    {
+      "step": 7,
+      "actor": "idu2-mvb",
+      "action": "When the life-sign deadline is reached (every --takt s, default 1 s), increment the life sign modulo 0x10000, write it big-endian to bytes 0-1 of the life-sign port and mark the port due immediately; every 600 s log 'Lebenszeichen laeuft, Wert XXXX, Frames n (andere Geraete m), Prozessdaten-Lesungen k'.",
+      "system_response": "New life-sign value goes out with the next send.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.lebenszeichen_zaehlen",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:Quellen.lebenszeichen"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:315-335",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:49-50",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:73-75",
+        "recipes-extended/idu2-mvb/files/tests/test_dienst.py:80-113"
+      ]
+    },
+    {
+      "step": 8,
+      "actor": "idu2-mvb",
+      "action": "Quellen.senden: release scheduled softkeys and expired pulses, then write every due port (pd_write) and schedule it again at now + cycle (256 ms or 1024 ms); report the sent data to PdDb (if present).",
+      "system_response": "Bus master reads up-to-date source ports in its cycle; icn_datafields mirrors the sent values (UC-011).",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:Quellen.senden"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:254-293",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:230-231",
+        "recipes-extended/idu2-mvb/files/tests/test_quellen.py:169-180"
+      ]
+    },
+    {
+      "step": 9,
+      "actor": "idu2-mvb",
+      "action": "On stop (SIGTERM/SIGINT, role change or error): STOP the controller, clear the DSW MD bit (mask only) if it was set, close /dev/mvblli0 (driver close resets the controller).",
+      "system_response": "Device is off the bus; journal 'beendet, letztes Lebenszeichen XXXX'.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.beenden",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:Mvb.abmelden"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:339-359",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:109-124",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:1951-1968"
+      ]
+    }
+  ],
+  "alternative_flows": [
+    {
+      "id": "A1",
+      "condition": "OPTIONEN contains --nur-lebenszeichen.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "idu2-mvb",
+          "action": "Create Quellen with the life-sign port only (491 resp. 481).",
+          "system_response": "Further source ports (IDU2 492/498, IDU1 488/489) are neither configured nor sent.",
+          "components": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.teile_einrichten"
+          ],
+          "evidence": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:110-112",
+            "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:46-47",
+            "recipes-extended/idu2-mvb/files/idu2-mvb.default:24-26"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/README.md:46-48"
+      ]
+    },
+    {
+      "id": "A2",
+      "condition": "Line/message options --zwei-leitungen, --ohne-dsw-md or --ef0 are set.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "idu2-mvb",
+          "action": "einrichten uses both lines (no LINE_A bit), does not set the DSW MD bit, resp. registers messages via EF0 (MD_CONF 0).",
+          "system_response": "Controller configured differently from the reference run stufe8/ef1.",
+          "components": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:Mvb.einrichten"
+          ],
+          "evidence": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:98",
+            "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:102-106",
+            "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:43-45"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/README.md:54-57"
+      ]
+    },
+    {
+      "id": "A3",
+      "condition": "System clock jumps (set back, set forward) or the loop stalled for more than one life-sign period.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "idu2-mvb",
+          "action": "Clock set back by more than one period: reschedule to now + takt. More than one period behind: count once and reschedule to now + takt (no burst catch-up).",
+          "system_response": "Life sign keeps counting at most once per period.",
+          "components": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.lebenszeichen_zaehlen"
+          ],
+          "evidence": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:318-327",
+            "recipes-extended/idu2-mvb/files/tests/test_dienst.py:91-106"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:315-329"
+      ]
+    },
+    {
+      "id": "A4",
+      "condition": "No signal list available (see UC-007 A2).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "idu2-mvb",
+          "action": "Quellen has no signals; fixed values from quellen.conf/--wert are rejected ('kein gesendetes Source-Signal der Rolle ...').",
+          "system_response": "Source ports carry the life sign and zeros only.",
+          "components": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:feste_werte_setzen"
+          ],
+          "evidence": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:161-165",
+            "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:314-324"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:55-65"
+      ]
+    }
+  ],
+  "error_flows": [
+    {
+      "id": "E1",
+      "condition": "pd_write of a source port fails with OSError.",
+      "handling": "Port stays scheduled for its next cycle; first failure per port logged 'Port N nicht geschrieben: <errno>', recovery logged 'Port N wieder geschrieben'; the failed data are not reported to PdDb.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:276-293",
+        "recipes-extended/idu2-mvb/files/tests/test_quellen.py:183-190"
+      ]
+    },
+    {
+      "id": "E2",
+      "condition": "MariaDB unavailable or slow.",
+      "handling": "Life sign and port sending continue unaffected; DB work runs in separate threads and is caught up when the DB is back.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py:1-4",
+        "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py:85-87"
+      ]
+    },
+    {
+      "id": "E3",
+      "condition": "Exception in the main loop.",
+      "handling": "Device taken off the bus (beenden), non-zero exit, systemd restart after 5 s; life sign restarts at 0.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:385-392",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:63",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:13-14"
+      ]
+    },
+    {
+      "id": "E4",
+      "condition": "Attempt to set the life sign via socket (setzen) or --wert.",
+      "handling": "Rejected with 'das Lebenszeichen fuehrt der Dienst selbst' (signal on the life-sign port with byte < 2).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:82-83",
+        "recipes-extended/idu2-mvb/files/tests/test_quellen.py:40-44"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "text": "While the service runs, the life-sign value on port 491 (IDU2) or 481 (IDU1) changes once per --takt and all configured source ports are refreshed at least every cycle (256/1024 ms).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:315-329",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:276-282"
+      ]
+    },
+    {
+      "text": "After the service ends, the device is no longer active on the bus.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:109-111"
+      ]
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "Role addresses and source ports: IDU1 = device 238 (0xEE), ports 481 (8 B, 256 ms, life sign), 488 (8 B, 1024 ms), 489 (16 B, 1024 ms); IDU2 = device 240 (0xF0), ports 491 (4 B, 256 ms, life sign), 492 (8 B, 256 ms), 498 (16 B, 1024 ms).",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:30-36"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "The life sign XMVBLifeSig is a CARD16, big-endian, at byte 0 of the life-sign port; it starts at 0 on every service start, increments by 1 every --takt seconds (default 1, allowed 0.1..10) and wraps from 0xFFFF to 0.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:10-13",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:73-75",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:63",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:328",
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:25",
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:73"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "Only the service maintains the life sign: setting it via socket/--wert is rejected and values written by the application are silently ignored.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:82-83",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:184-195"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "Every source port is sent in its cycle time and immediately after any change of its content.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:40-42",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:276-282"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "Default value of every source signal is 0 / empty ('not pressed' for commands and softkeys); fixed values come first from quellen.conf, then from --wert; only signals sent by the current role are accepted.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:33-35",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:314-324",
+        "recipes-extended/idu2-mvb/files/quellen.conf:5-12"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "Default controller set-up follows the successful run 'stufe8/ef1' (2026-10-12): single-line operation on line A, MD bit in the DSW, message registration via EF1 (MD_CONF with negative priority).",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:80-89",
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:73",
+        "recipes-extended/idu2-mvb/files/README.md:54-57"
+      ]
+    },
+    {
+      "id": "BR-007",
+      "rule": "Received message frames must be picked up periodically even without a DDS query (64 ms default, 50 ms during a query), otherwise the driver ring overflows.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:25-29",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:293-297"
+      ]
+    },
+    {
+      "id": "BR-008",
+      "rule": "Without a running life sign the IDU is treated as absent by FLG and DIA1.",
+      "source": "doc",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/README.md:43-44",
+        "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules:6-8"
+      ]
+    }
+  ],
+  "data": [
+    {
+      "name": "MVB source ports of the role",
+      "store_or_interface": "IF-003",
+      "access": "write",
+      "fields": [
+        "XMVBLifeSig (CARD16, byte 0-1 of 491/481)",
+        "XScreenNum",
+        "XSWVersion",
+        "softkey/command bits (e.g. fan commands in byte 2 of 491)"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/README.md:40-52",
+        "recipes-extended/idu2-mvb/files/quellen.conf:25-28",
+        "recipes-kernel/pixy-mvb/README.md:406-408"
+      ]
+    },
+    {
+      "name": "/dev/mvblli0 PD write and controller ioctls",
+      "store_or_interface": "IF-002",
+      "access": "read-write",
+      "fields": [
+        "type PD=1, port, data (length = port size)"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:126-132"
+      ]
+    },
+    {
+      "name": "Fixed source values /etc/idu2-mvb/quellen.conf and OPTIONEN",
+      "store_or_interface": "DS-011",
+      "access": "read",
+      "fields": [
+        "NAME=WERT",
+        "--wert NAME=WERT",
+        "--takt",
+        "--nur-lebenszeichen",
+        "--zwei-leitungen",
+        "--ohne-dsw-md",
+        "--ef0"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/quellen.conf:1-18",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.default:17-31"
+      ]
+    },
+    {
+      "name": "icn.icn_datafields rows of sent signals (mirror of sent values)",
+      "store_or_interface": "DS-002",
+      "access": "write",
+      "fields": [
+        "Name",
+        "Value"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:292-293",
+        "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py:269-282"
+      ]
+    }
+  ],
+  "interfaces_used": [
+    "IF-002",
+    "IF-003",
+    "IF-004"
+  ],
+  "modules": [
+    "MOD-011",
+    "MOD-007"
+  ],
+  "related_ufs": [
+    "UF-001",
+    "UF-004",
+    "UF-009",
+    "UF-011",
+    "UF-012"
+  ],
+  "non_functional": [
+    {
+      "aspect": "Timing",
+      "observation": "Main loop wakes at least every 100 ms; life sign period --takt default 1 s (0.1..10 s); port cycles 256/1024 ms; message pick-up 64 ms (50 ms during DDS).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:51-52",
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:25-29",
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:33-36"
+      ]
+    },
+    {
+      "aspect": "Robustness / isolation",
+      "observation": "Database work is done in separate threads so the life sign is not disturbed by a missing or slow MariaDB.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py:1-4"
+      ]
+    },
+    {
+      "aspect": "Observability",
+      "observation": "Start line with role/address/life-sign port/line mode/DSW/EF; heartbeat journal line every 600 s; write errors logged once per port.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:176-185",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:330-335",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:283-291"
+      ]
+    },
+    {
+      "aspect": "Testability",
+      "observation": "pytest covers life-sign timing, wrap-around, clock jumps and port sending with a fake driver; tests are not part of the image.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/tests/test_dienst.py:80-113",
+        "recipes-extended/idu2-mvb/files/tests/test_quellen.py:169-190",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:11-13"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "Lebenszeichen (XMVBLifeSig)",
+      "definition": "Life sign: CARD16 counter at byte 0 of the IDU's first source port, incremented by the service; consumers treat the IDU as absent without it.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/README.md:40-44"
+      ]
+    },
+    {
+      "term": "Source-Port / Sink-Port",
+      "definition": "MVB process-data port sent by this device (Source, 'schreiben') resp. read by it (Sink, 'lesen').",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/signale.py:5-7",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:36"
+      ]
+    },
+    {
+      "term": "Takt",
+      "definition": "Period of a cyclic activity; here --takt = life-sign increment period in seconds (default 1).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.default:22-23"
+      ]
+    },
+    {
+      "term": "Zykluszeit",
+      "definition": "Cycle time of an MVB port in ms (e.g. 256, 1024); the bus master fetches the port in this cycle and idu2-mvb sends it in the same cycle.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:30-32",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:40-42"
+      ]
+    },
+    {
+      "term": "DSW / MD-Bit",
+      "definition": "Device status word of the MVB device; the MD bit (0x1000) is set by WRITE_DSW with a mask in the upper word.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:37",
+        "recipes-kernel/pixy-mvb/ABI.md:175-176"
+      ]
+    },
+    {
+      "term": "EF1 / EF0",
+      "definition": "Message registration variant of MD_CONF: negative priority (0xFFFF) registers via EF1, 0 via EF0.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:87-89",
+        "recipes-kernel/pixy-mvb/ABI.md:186"
+      ]
+    },
+    {
+      "term": "Einleitungsbetrieb (Leitung A)",
+      "definition": "Single-line operation of the MVB controller on line A (WRITE_CONTROL bit 0x08); default, alternative --zwei-leitungen.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:38",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:88-89",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.default:19"
+      ]
+    },
+    {
+      "term": "FLG1N / FLG2N",
+      "definition": "Bus devices that read the IDU life sign; FLG2N also evaluates softkeys with the screen number and returns feedback on port 290, FLG1N receives the fan commands on port 491.",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/README.md:406-408",
+        "recipes-extended/idu2-mvb/files/idu2mvb/softkeys.py:56-57",
+        "recipes-extended/idu2-mvb/files/idu2mvb/softkeys.py:71-75"
+      ]
+    },
+    {
+      "term": "DIA1",
+      "definition": "Diagnostic participant on VCU1, MVB address 02EH = 46, partner of the DDS query.",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/README.md:403-405",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dds.py:30"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UC008-01",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "business_rules.BR-006",
+      "question": "Which controller settings are actually required by the vehicle: single-line operation on line A, the DSW MD bit, EF1 registration?",
+      "context": "The defaults replicate the successful run stufe8/ef1; pixy-mvb README states that only EF1 is clarified and that runs with each condition separately are still open (GAP-011). Also an unexplained ~11% error counter on line A is reported.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep all three as mandatory defaults.",
+          "consequence": "Spec matches the verified run; possibly unnecessary single-line restriction."
+        },
+        {
+          "id": "B",
+          "text": "Perform the open isolation runs and specify only required settings.",
+          "consequence": "Additional lab tests on the vehicle bus."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Only this combination is evidenced as working; changes need lab confirmation first."
+    },
+    {
+      "id": "Q-UC008-02",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "business_rules.BR-002",
+      "question": "What life-sign behaviour do FLG1N/FLG2N/DIA1 expect (increment period, timeout after which the IDU is considered absent, behaviour on counter restart at 0)?",
+      "context": "The service increments once per second (port cycle 256 ms) and restarts at 0 after every start/role switch; no consumer-side requirement is documented in the repo. pixy-mvb PLAN.md notes that whether DIA1 needs the life sign for the DDS query was not tested separately, while the idu2-mvb README states FLG and DIA1 treat the IDU as absent without it.",
+      "options": [
+        {
+          "id": "A",
+          "text": "1 s increment as in the vendor application is the requirement.",
+          "consequence": "Current behaviour is specified as is."
+        },
+        {
+          "id": "B",
+          "text": "Obtain consumer timeouts from the vehicle documentation.",
+          "consequence": "--takt range and restart gaps can be validated against them."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Gap durations during restarts (5 s) and role switches must be judged against the consumer timeout."
+    },
+    {
+      "id": "Q-UC008-03",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "alternative_flows.A4",
+      "question": "Is operation without the bus description (signal list) acceptable in a delivered image?",
+      "context": "Without MVB_BUSBESCHREIBUNG the build only warns; at runtime the source ports then carry life sign and zeros only and quellen.conf values (XScreenNum=1, XSWVersion=2) are not applied.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Acceptable (life sign only).",
+          "consequence": "Display present but without software version/screen number and without process data."
+        },
+        {
+          "id": "B",
+          "text": "Make the bus description mandatory for release builds.",
+          "consequence": "Build fails without the private document."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Zeros in XSWVersion/XScreenNum and missing process data are not the intended field behaviour."
+    },
+    {
+      "id": "Q-UC008-04",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "data",
+      "question": "Are the placeholder start values XScreenNum=1 and XSWVersion=2 in quellen.conf the intended product values?",
+      "context": "quellen.conf calls them placeholders ('Platzhalter, nicht 0'); XSWVersion=2 was taken from the vendor application's snapshot.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep the placeholders.",
+          "consequence": "Bus shows software version 2 regardless of the real version."
+        },
+        {
+          "id": "B",
+          "text": "Define the real software version / start screen.",
+          "consequence": "Values must be maintained per release."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "A software version on the bus should reflect the delivered software."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/dds.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/softkeys.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/signale.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py",
+      "recipes-extended/idu2-mvb/files/quellen.conf",
+      "recipes-extended/idu2-mvb/files/idu2-mvb.default",
+      "recipes-extended/idu2-mvb/files/idu2-mvb.service",
+      "recipes-extended/idu2-mvb/files/README.md",
+      "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules",
+      "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb",
+      "recipes-extended/idu2-mvb/files/tests/test_dienst.py",
+      "recipes-extended/idu2-mvb/files/tests/test_quellen.py",
+      "recipes-kernel/pixy-mvb/README.md",
+      "recipes-kernel/pixy-mvb/ABI.md",
+      "recipes-kernel/pixy-mvb/PLAN.md",
+      "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c"
+    ],
+    "statements_total": 0,
+    "statements_with_evidence": 0
+  }
+}

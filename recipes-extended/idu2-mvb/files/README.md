@@ -124,7 +124,9 @@ Cache_index → Inhalt ersetzt, Blättern → Seiten kommen dazu.
 
 Empfangene Message-Frames holt der Dienst alle 50 ms aus dem Ring des
 Treibers, solange eine Abfrage läuft oder eine Verbindung zu DIA1 offen ist,
-sonst alle 64 ms (`--md-takt-dds`, `--md-takt`).
+sonst alle 64 ms (`--md-takt-dds`, `--md-takt`). Eine Verbindung, auf der
+DIA1 15 s lang nichts mehr schickt (abgebrochene Übertragung), verwirft der
+Dienst samt ihren Daten (Meldung im Journal).
 
 ## Steuerung über den Socket
 
@@ -139,6 +141,32 @@ sonst alle 64 ms (`--md-takt-dds`, `--md-takt`).
 | `{"befehl": "quellen"}` | aktuelle Werte aller Source-Signale |
 | `{"befehl": "softkeys"}` | Softkeys der Rolle mit Zustand und Rückmeldungen (Port 290) |
 | `{"befehl": "softkey", "signal": "IDU2-BTestSound"}` | Softkey drücken: Bildnummer, dann Puls von `--softkey-dauer` s |
+
+Jede Antwort hat `"ok"`, bei `false` den Grund in `"fehler"`. Eine Anfrage
+darf höchstens 64 KiB lang sein (sonst Fehler und Trennen); mehr als 8
+Verbindungen gleichzeitig schließt der Dienst gleich wieder.
+
+Über den Socket gehen Signale auf den Zugbus (Türen-Test, Licht, HLK) —
+deshalb dürfen ihn nur **root** und die Mitglieder der Gruppe **`idu2-mvb`**
+benutzen (`--socket-gruppe`; die Gruppe legt das Rezept an). Der Socket hat
+`0660 root:idu2-mvb`; fehlt die Gruppe, `0600` (nur root, Meldung im
+Journal) — nie für alle offen. Zusätzlich prüft der Dienst bei jeder
+Verbindung den Absender (`SO_PEERCRED`): root, Gruppe des Prozesses, die
+Gruppen des Benutzers laut `/etc/group` oder die Zusatzgruppen des
+laufenden Prozesses; sonst `{"ok": false, "fehler": "nicht berechtigt"}`
+und Trennen. `myboard-webgui-api` läuft als root und braucht nichts.
+
+Einen Client, der nicht als root läuft, nimmt man in die Gruppe auf —
+entweder in seinem Unit (Drop-in, `systemctl edit <dienst>`):
+
+```ini
+[Service]
+SupplementaryGroups=idu2-mvb
+```
+
+oder dauerhaft im Rezept seines Benutzers: `--groups idu2-mvb` in
+`USERADD_PARAM`, dazu `USERADD_DEPENDS += "idu2-mvb"` (die Gruppe kommt
+aus diesem Rezept).
 
 Ausprobieren am Gerät:
 
@@ -158,21 +186,51 @@ In `OPTIONEN` in `/etc/default/idu2-mvb`, danach `systemctl restart idu2-mvb`.
 | `--nur-lebenszeichen` | nur den Port des Lebenszeichens senden |
 | `--wert NAME=WERT` | Wert eines Source-Signals (mehrfach), nach den Werten aus |
 | `--werte-datei PFAD` | … dieser Datei (Vorgabe `/etc/idu2-mvb/quellen.conf`, eine Zeile `NAME=WERT` je Signal) |
-| `--takt S` | Lebenszeichen alle S Sekunden erhöhen (Vorgabe 1) |
+| `--takt S` | Lebenszeichen alle S Sekunden erhöhen, 0.1…10 (Vorgabe 1) |
 | `--zwei-leitungen` | Zweileitungsbetrieb statt Leitung A allein |
 | `--ohne-dsw-md` | MD-Bit im DSW nicht setzen |
 | `--ef0` | Messages über EF0 statt EF1 anmelden |
 | `--socket PFAD` | Steuersocket (Vorgabe `/run/idu2-mvb.sock`) |
+| `--socket-gruppe NAME` | Mitglieder dürfen den Steuersocket benutzen (Vorgabe `idu2-mvb`; der Dienst muss selbst Mitglied sein, siehe Dienst) |
 | `--anzahl N` | DDS-Meldungen je Seite, 1…255 (Vorgabe 16) |
-| `--softkey-dauer S` | Dauer eines Softkey-Pulses (Vorgabe 1) |
-| `--bild-wartezeit S` | Wartezeit nach einem Wechsel der Bildnummer (Vorgabe 0.3) |
+| `--softkey-dauer S` | Dauer eines Softkey-Pulses, 0.1…10 (Vorgabe 1) |
+| `--bild-wartezeit S` | Wartezeit nach einem Wechsel der Bildnummer, 0…5 (Vorgabe 0.3) |
 | `--ohne-pd` | keine Prozessdaten (Sink-Ports nicht einrichten) |
 | `--signale PFAD` | Signalliste (Vorgabe `/usr/share/idu2-mvb/mvb-signale.tsv`) |
 | `--ohne-db` | nichts in MariaDB (DDS und Prozessdaten) |
 | `--db-socket PFAD` | Socket von MariaDB (Vorgabe `/var/lib/mysql/mysql.sock`) |
-| `--db-takt MS` | Source-Zeilen alle MS ms auf Werte der Applikation prüfen (Vorgabe 20) |
-| `--md-takt MS` | Message-Frames alle MS ms abholen (Vorgabe 64) |
-| `--md-takt-dds MS` | ebenso während einer DDS-Abfrage (Vorgabe 50) |
+| `--db-takt MS` | Source-Zeilen alle MS ms auf Werte der Applikation prüfen, 1…1000 (Vorgabe 20) |
+| `--md-takt MS` | Message-Frames alle MS ms abholen, 1…1000 (Vorgabe 64) |
+| `--md-takt-dds MS` | ebenso während einer DDS-Abfrage, 1…1000 (Vorgabe 50) |
+
+Eine unbekannte Option, ein fehlender Wert oder eine Zahl außerhalb des
+Bereichs beendet den Dienst gleich mit einer Zeile auf stderr (im Journal)
+und Exit-Code 2.
+
+## Dienst (systemd)
+
+`idu2-mvb.service` ist gehärtet: Das Dateisystem ist bis auf `/run`
+(Steuersocket) und `/var/lib/idu2-mvb` (Rollendatei, `StateDirectory`) nur
+lesbar, Geräte nur `/dev/mvblli0` (und `/dev/mvb0`, das `pixy-mvblli` beim
+Öffnen selbst öffnet), Netz nur Unix-Sockets, als einzige Capability
+`CAP_DAC_OVERRIDE` (Socket von MariaDB). Die Gruppe `idu2-mvb` bekommt der
+Dienst über `SupplementaryGroups=` — nur so darf er sie dem Steuersocket
+geben, ohne `CAP_CHOWN` (damit könnte er jede Datei verschenken). Fehlt
+die Gruppe, startet das Unit nicht (Status `216/GROUP`); eine andere
+`--socket-gruppe` braucht ebenso ein Drop-in mit `SupplementaryGroups=`,
+sonst bleibt der Socket bei `0600`. Liegen `--socket` oder
+`--rolle-datei` woanders, braucht es dafür ein Drop-in, z. B.
+`systemctl edit idu2-mvb`:
+
+```ini
+[Service]
+ReadWritePaths=/pfad/zum/verzeichnis
+```
+
+Ein anderer `--db-socket` braucht keins (verbinden geht auch, wo nur
+gelesen werden darf). Bricht der Dienst mit einem Fehler ab,
+nimmt er das Gerät vorher vom Bus, und systemd startet ihn nach 5 s neu
+(`Restart=on-failure`).
 
 ## Aufbau des Codes
 
@@ -206,3 +264,19 @@ Test-Datenbank):
 ```sh
 python3 idu2-mvb.py --rolle IDU2 --db-socket /pfad/mysql.sock --signale mvb-signale.tsv
 ```
+
+## Tests
+
+`tests/` (neben `idu2mvb/`) enthält pytest-Tests der reinen Logik —
+Kodierung der Signale, DDS-Antworten, Kommandozeile, Source-Ports,
+Steuerbefehle, Ablauf von DIA1-Verbindungen — mit einem nachgebauten
+Treiber, ohne Gerät und ohne MariaDB. Sie kommen nicht ins Image. Unter
+Linux (pytest nur zum Testen, keine Abhängigkeit des Dienstes):
+
+```sh
+cd recipes-extended/idu2-mvb/files
+python3 -m pytest -p no:cacheprovider tests
+```
+
+Unter Windows laufen nur die Tests ohne Linux-Module (`pwd`, `fcntl`,
+`AF_UNIX`); die übrigen werden übersprungen.

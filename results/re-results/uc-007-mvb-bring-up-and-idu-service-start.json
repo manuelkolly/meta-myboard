@@ -1,0 +1,787 @@
+{
+  "schema_version": "1.0",
+  "id": "UC-007",
+  "title": "Bring up the MVB card and start the IDU service automatically",
+  "status": "draft",
+  "priority": "high",
+  "summary": "At boot the kernel autoloads pixy-mvb, which probes the PCIe MVB card (1204:EC30) and creates /dev/mvb0. udev then loads pixy_mvblli (only for board_type MVB), which creates /dev/mvblli0; a second udev rule tags that device for systemd so that idu2-mvb.service is started. The service opens /dev/mvblli0 exclusively (retry up to 60 s), determines its role, loads the signal list, configures and starts the MVB controller, opens the control socket /run/idu2-mvb.sock and enters its main loop. On any failure it takes the device off the bus and exits non-zero; systemd restarts it after 5 s.",
+  "actors": [
+    {
+      "name": "Linux kernel (module autoload, PCI core)",
+      "type": "system",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/pixy-mvb_3.0.0.bb:33-35",
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:1047-1058"
+      ]
+    },
+    {
+      "name": "udev (systemd-udevd)",
+      "type": "system",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/files/40-mvb.rules:14-15",
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:14-24",
+        "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules:10"
+      ]
+    },
+    {
+      "name": "systemd (device unit dev-mvblli0.device, idu2-mvb.service)",
+      "type": "system",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:1-14"
+      ]
+    },
+    {
+      "name": "idu2-mvb service (Python, runs as root with hardening)",
+      "type": "system",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.py:11-22",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:377-396",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:16-57"
+      ]
+    },
+    {
+      "name": "Pixy MVB/PC104 Extension Board (PCIe 1204:EC30)",
+      "type": "external",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:56-57",
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:151-159"
+      ]
+    }
+  ],
+  "trigger": {
+    "description": "Boot of the target image: the kernel module pixy-mvb is autoloaded and the PCI core probes a device with vendor 0x1204 / device 0xEC30. Later udev 'add' events for SUBSYSTEM pixy-mvb and pixy-mvblli drive the remaining steps.",
+    "evidence": [
+      "recipes-kernel/pixy-mvb/pixy-mvb_3.0.0.bb:33-35",
+      "recipes-kernel/pixy-mvb/files/pixy-mvb.c:1047-1051",
+      "recipes-kernel/pixy-mvb/files/pixy-mvb.c:1094"
+    ]
+  },
+  "preconditions": [
+    {
+      "text": "The image contains packagegroup-pixy-mvb, which pulls kernel-module-pixy-mvb, kernel-module-pixy-mvblli, the udev-rule packages pixy-mvb / pixy-mvblli, pixy-mvb-tools and idu2-mvb.",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:52",
+        "recipes-core/packagegroups/packagegroup-pixy-mvb.bb:15-22"
+      ]
+    },
+    {
+      "text": "The MVB extension board is present on PCIe and reports board_type 'MVB' (GPIO bit MVB/PC104n set); a 'PC104' board does not trigger loading of pixy_mvblli.",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:151-159",
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:24"
+      ]
+    },
+    {
+      "text": "The system group idu2-mvb exists (created by the recipe via useradd); otherwise the unit does not start because of SupplementaryGroups=idu2-mvb (status 216/GROUP).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:35-36",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:28-32",
+        "recipes-extended/idu2-mvb/files/README.md:216-221"
+      ]
+    },
+    {
+      "text": "Options in /etc/default/idu2-mvb (OPTIONEN) are valid; default is an empty OPTIONEN string.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.default:63-67",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:11-12"
+      ]
+    },
+    {
+      "text": "No other process holds /dev/mvblli0 open (the device is exclusive).",
+      "evidence": [
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:1930-1935",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:12-13"
+      ]
+    }
+  ],
+  "main_flow": [
+    {
+      "step": 1,
+      "actor": "Linux kernel",
+      "action": "Autoload module pixy-mvb at boot (KERNEL_MODULE_AUTOLOAD); module init allocates a char device region, creates class 'pixy-mvb' and registers the PCI driver for 1204:EC30.",
+      "system_response": "PCI core calls pixy_mvb_probe for the card.",
+      "components": [
+        "recipes-kernel/pixy-mvb/pixy-mvb_3.0.0.bb",
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:pixy_mvb_init"
+      ],
+      "evidence": [
+        "recipes-kernel/pixy-mvb/pixy-mvb_3.0.0.bb:33-35",
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:1062-1100"
+      ]
+    },
+    {
+      "step": 2,
+      "actor": "pixy-mvb driver",
+      "action": "Probe: request PCI regions, enable device, read PCI config, log board variant (PC104 / MVB EMD / MVB ESD), add char device and create /dev/mvb<instance>; allocate MSI vectors.",
+      "system_response": "/dev/mvb0 exists; sysfs attribute board_type returns 'MVB' or 'PC104'.",
+      "components": [
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:pixy_mvb_probe",
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:board_type_show"
+      ],
+      "evidence": [
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:785-830",
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:909-957",
+        "recipes-kernel/pixy-mvb/files/pixy-mvb.c:151-159"
+      ]
+    },
+    {
+      "step": 3,
+      "actor": "udev",
+      "action": "On ACTION add / SUBSYSTEM pixy-mvb with board_type MVB: set ID_BUS from pci_id, create symlink /dev/mvb, MODE 0666 (PC104 boards: MODE 0666 without symlink).",
+      "system_response": "/dev/mvb -> /dev/mvb0 with permissions 0666.",
+      "components": [
+        "recipes-kernel/pixy-mvb/files/40-mvb.rules"
+      ],
+      "evidence": [
+        "recipes-kernel/pixy-mvb/files/40-mvb.rules:14-15"
+      ]
+    },
+    {
+      "step": 4,
+      "actor": "udev",
+      "action": "On the same pixy-mvb add event with board_type MVB: load module pixy_mvblli via the udev kmod builtin (not via modules-load.d, because pixy-mvblli opens /dev/mvb0 in module_init).",
+      "system_response": "pixy-mvblli init allocates its char region, creates class 'pixy-mvblli', scans /dev/mvb0../dev/mvb2 via filp_open, subscribes as upper driver and creates /dev/mvblli<N>.",
+      "components": [
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:pixy_mvblli_init",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:mvblli_scan_boards"
+      ],
+      "evidence": [
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:4-12",
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:24",
+        "recipes-kernel/pixy-mvblli/pixy-mvblli_3.0.0.bb:35-38",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:2604-2648",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:2665-2694",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:2548-2560"
+      ]
+    },
+    {
+      "step": 5,
+      "actor": "udev",
+      "action": "On ACTION add / SUBSYSTEM pixy-mvblli: create symlink /dev/mvblli (MODE 0666) and open/close the device once (sh 'exec 3<>$devnode') so that the TM window of the ISA bridge is set up for tools using /dev/mvb0.",
+      "system_response": "/dev/mvblli -> /dev/mvblli0; controller initialised by open() and reset by close(); TM window remains until reboot.",
+      "components": [
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:pixy_mvblli_open",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:pixy_mvblli_release"
+      ],
+      "evidence": [
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:14-22",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:1915-1968"
+      ]
+    },
+    {
+      "step": 6,
+      "actor": "udev / systemd",
+      "action": "Rule 42-idu2-mvb tags the pixy-mvblli device with TAG systemd and SYSTEMD_WANTS idu2-mvb.service (the service is deliberately not enabled via systemd).",
+      "system_response": "systemd creates dev-mvblli0.device and starts idu2-mvb.service (BindsTo/After dev-mvblli0.device) with ExecStart=/usr/bin/python3 /usr/bin/idu2-mvb.py $OPTIONEN from /etc/default/idu2-mvb.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules:4-10",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:89-93",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:4-14"
+      ]
+    },
+    {
+      "step": 7,
+      "actor": "idu2-mvb",
+      "action": "idu2-mvb.py adds the package path and calls dienst.main(); parse_args builds the option set (defaults: role IDU2, takt 1 s, single line A, DSW MD bit, EF1, all source ports, DB on, process data on, socket /run/idu2-mvb.sock, group idu2-mvb, db socket /var/lib/mysql/mysql.sock, db-takt 20 ms, md-takt 64 ms, md-takt-dds 50 ms, bild-wartezeit 0.3 s, softkey-dauer 1 s); SIGTERM/SIGINT handlers are installed.",
+      "system_response": "Option dictionary ready.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.py",
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:parse_args",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:main"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.py:14-22",
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:14-20",
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:72-80",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dds.py:35-36",
+        "recipes-extended/idu2-mvb/files/idu2mvb/softkeys.py:93",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:377-381"
+      ]
+    },
+    {
+      "step": 8,
+      "actor": "idu2-mvb",
+      "action": "Open /dev/mvblli0 O_RDWR; if it is missing, retry every 1 s for up to OEFFNEN_FRIST = 60 s.",
+      "system_response": "Mvb object with the file descriptor (driver open() initialises the controller, exclusive).",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:oeffnen",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.starten"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:24",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:39-40",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:50-64",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:79-87"
+      ]
+    },
+    {
+      "step": 9,
+      "actor": "idu2-mvb",
+      "action": "Determine start role (see UC-009), take device address and ports from ROLLEN, load the signal list of the role, start PdDb if signals/DB/process data are available, compute sink ports, create the source-port buffers (life-sign port plus further ports unless --nur-lebenszeichen) and apply fixed values from /etc/idu2-mvb/quellen.conf and --wert.",
+      "system_response": "Role, address, source-port contents and sink-port list prepared.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.teile_einrichten",
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:startrolle",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:feste_werte_setzen"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:93-118",
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:33-36",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:296-324"
+      ]
+    },
+    {
+      "step": 10,
+      "actor": "idu2-mvb",
+      "action": "Configure and start the MVB controller: WRITE_DEV_ADDR(address), HWINIT, MD_CONF (0xFFFF = EF1 or 0 = EF0), PD_CONF (source ports type 2, sink ports type 1), first pd_write of every source port, WRITE_CONTROL(address, 43, CLEAR 0x03 | LINE_A 0x08 if single-line), WRITE_DSW(MD bit 0x1000 with mask) if dsw_md, START.",
+      "system_response": "Device is active on the MVB with its role address (details UC-008).",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:Mvb.einrichten"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:80-107",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:120-131"
+      ]
+    },
+    {
+      "step": 11,
+      "actor": "idu2-mvb",
+      "action": "Create PdAbfrage (if sink ports), PdVonDb (if PdDb and source signals), the control socket (unlink old, bind, chown to group idu2-mvb and chmod 0660, else 0600; listen), log start line, start RolleAusDb/Rollenwechsel, log process-data summary and create the DIA1 handler with DdsDb unless --ohne-db.",
+      "system_response": "/run/idu2-mvb.sock available; journal lines 'IDU2 (Geraet 240 = F0H) am MVB: Lebenszeichen auf Port 491 ...' and 'Rolle ...'.",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.teile_einrichten",
+        "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py:Steuerung.__init__",
+        "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py:Steuerung.rechte_setzen"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:132-154",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:176-185",
+        "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py:91-120",
+        "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py:133-155"
+      ]
+    },
+    {
+      "step": 12,
+      "actor": "idu2-mvb",
+      "action": "Enter the main loop (Dienst.laufen) until SIGTERM/SIGINT or a role change.",
+      "system_response": "Continuous MVB presence (UC-008), process data (UC-010), DB source values (UC-011), role polling (UC-009).",
+      "components": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.laufen",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.durchlauf"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:206-231",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:383-386"
+      ]
+    }
+  ],
+  "alternative_flows": [
+    {
+      "id": "A1",
+      "condition": "Service stop (systemctl stop, SIGTERM/SIGINT) or the device disappears (rmmod -> BindsTo stops the unit).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "systemd",
+          "action": "Send SIGTERM to idu2-mvb.",
+          "system_response": "Signal handler sets stop flag; select() waits at most WARTEN_HOECHSTENS = 0.1 s, then the loop ends.",
+          "components": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.anhalten",
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.warten"
+          ],
+          "evidence": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:51-52",
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:74-75",
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:214-217",
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:233-250"
+          ]
+        },
+        {
+          "step": 2,
+          "actor": "idu2-mvb",
+          "action": "beenden: close the control socket (removes the socket file), STOP the controller, clear the DSW MD bit (mask only), close /dev/mvblli0; log 'beendet, letztes Lebenszeichen XXXX'.",
+          "system_response": "Device is off the bus; exit code 0.",
+          "components": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.beenden",
+            "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:Mvb.abmelden"
+          ],
+          "evidence": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:339-359",
+            "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:109-124",
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:391-396"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:4-7"
+      ]
+    },
+    {
+      "id": "A2",
+      "condition": "No signal list (MVB_BUSBESCHREIBUNG not set or file missing at build time, or /usr/share/idu2-mvb/mvb-signale.tsv not readable).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "idu2-mvb",
+          "action": "signale_laden fails with OSError; log 'Signalliste ...: ... - keine Prozessdaten, Source-Ports nur mit Lebenszeichen und Nullen'.",
+          "system_response": "Service runs without process data (no PdDb, no sink ports, no PdVonDb); source ports carry only the life sign and zeros.",
+          "components": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:Dienst.signale_laden"
+          ],
+          "evidence": [
+            "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:156-174",
+            "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:55-65",
+            "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:106-109"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:38-44"
+      ]
+    }
+  ],
+  "error_flows": [
+    {
+      "id": "E1",
+      "condition": "/dev/mvblli0 still missing after 60 s, or open() returns EBUSY (another application holds it, e.g. ddsabfrage.py / mvbdiff.py).",
+      "handling": "oeffnen logs '/dev/mvblli0 nicht zu oeffnen: ... - eine andere Anwendung haelt es' (EBUSY without waiting); main returns 1; systemd restarts the service after 5 s (Restart=on-failure, RestartSec=5).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:50-64",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:383-384",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:13-14",
+        "recipes-extended/idu2-mvb/files/README.md:13-20"
+      ]
+    },
+    {
+      "id": "E2",
+      "condition": "A controller ioctl in einrichten raises OSError.",
+      "handling": "Log 'Einrichtung fehlgeschlagen: <errno text>', close the device, starten returns False, main returns 1 -> systemd restart after 5 s.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:120-130",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:383-384",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:13-14"
+      ]
+    },
+    {
+      "id": "E3",
+      "condition": "Any other exception during start-up after the device was opened (e.g. socket bind fails).",
+      "handling": "Log 'Start abgebrochen: ...', beenden (socket closed, device taken off the bus), exception propagates -> non-zero exit -> systemd restart after 5 s.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:86-91",
+        "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py:112-120",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:13-14"
+      ]
+    },
+    {
+      "id": "E4",
+      "condition": "Exception in the main loop.",
+      "handling": "Log 'Hauptschleife abgebrochen: ...', beenden runs in finally (device off the bus), exception propagates -> non-zero exit -> systemd restart after 5 s.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:385-392",
+        "recipes-extended/idu2-mvb/files/README.md:231-233"
+      ]
+    },
+    {
+      "id": "E5",
+      "condition": "Invalid option in OPTIONEN (unknown, missing value, not a number, out of range).",
+      "handling": "One line 'idu2-mvb: ...' on stderr (journal) and exit code 2; with Restart=on-failure systemd restarts the unit every 5 s.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:54-69",
+        "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:117-118",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.default:61-62",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:13-14"
+      ]
+    },
+    {
+      "id": "E6",
+      "condition": "pixy-mvblli is loaded while /dev/mvb0 cannot be opened (pixy-mvb not loaded).",
+      "handling": "Module init fails with -ENODEV and kernel log '/dev/mvb0 not available - is pixy-mvb loaded?'; no /dev/mvblli0, so idu2-mvb.service is never started.",
+      "evidence": [
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:2642-2645",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:2690-2692",
+        "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules:10"
+      ]
+    },
+    {
+      "id": "E7",
+      "condition": "Group idu2-mvb missing or chown of the socket not permitted.",
+      "handling": "Unit with SupplementaryGroups=idu2-mvb does not start (216/GROUP); if the group cannot be set at runtime the socket falls back to mode 0600 (root only) with a journal message.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/README.md:216-221",
+        "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py:138-155"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "text": "/dev/mvb0 (+ /dev/mvb) and /dev/mvblli0 (+ /dev/mvblli) exist with mode 0666.",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/files/40-mvb.rules:14",
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:14"
+      ]
+    },
+    {
+      "text": "idu2-mvb holds /dev/mvblli0 exclusively; other tools (ddsabfrage.py, mvbdiff.py) require the service to be stopped.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/README.md:13-20",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:12-13"
+      ]
+    },
+    {
+      "text": "The display is active on the MVB in its role and /run/idu2-mvb.sock accepts JSON-line commands from root and members of group idu2-mvb.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:131-141",
+        "recipes-extended/idu2-mvb/files/README.md:149-157"
+      ]
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "pixy-mvb is autoloaded at boot; pixy-mvblli must NOT be autoloaded and is loaded by udev only after the board driver created its device, because pixy-mvblli opens /dev/mvb0 in module_init.",
+      "source": "config",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/pixy-mvb_3.0.0.bb:33-35",
+        "recipes-kernel/pixy-mvblli/pixy-mvblli_3.0.0.bb:35-38",
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:4-7"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "pixy_mvblli is loaded only for boards with board_type 'MVB'.",
+      "source": "config",
+      "evidence": [
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:24"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "The vendor's remove rule (PCI function removal and bus reset) is deliberately not used, so rmmod does not require a reboot.",
+      "source": "config",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/files/40-mvb.rules:9-12"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "idu2-mvb.service is not enabled in systemd; it is started only through the device unit of /dev/mvblli0 and is bound to it (BindsTo).",
+      "source": "config",
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:89-93",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:4-7",
+        "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules:10"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "/dev/mvblli0 is exclusive: a second open() returns EBUSY.",
+      "source": "code",
+      "evidence": [
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:1930-1935"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "Whenever start-up or the main loop fails after the device was opened, the device is taken off the bus (STOP, DSW MD bit cleared, close) before the process exits; systemd restarts the service after 5 s.",
+      "source": "code",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:21-23",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:339-359",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:13-14"
+      ]
+    },
+    {
+      "id": "BR-007",
+      "rule": "Service hardening: root with only CAP_DAC_OVERRIDE, read-only file system except /run and /var/lib/idu2-mvb, devices limited to /dev/mvblli0 rw and /dev/mvb0 r, only AF_UNIX sockets.",
+      "source": "config",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:16-57"
+      ]
+    }
+  ],
+  "data": [
+    {
+      "name": "/dev/mvblli0 (link-layer device)",
+      "store_or_interface": "IF-002",
+      "access": "read-write",
+      "fields": [
+        "38-byte struct {u16 type PD=1|MD_LOW=3, u16 port|dest, data}",
+        "ioctls WRITE_DEV_ADDR, HWINIT, MD_CONF, PD_CONF, WRITE_CONTROL, WRITE_DSW, START, STOP"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:7-10",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:24-38"
+      ]
+    },
+    {
+      "name": "/dev/mvb0 (board device, opened by pixy-mvblli in kernel)",
+      "store_or_interface": "IF-001",
+      "access": "read",
+      "fields": [
+        "sysfs board_type",
+        "K*-ioctl DRV_SUBSCRIBE / DRV_UNSUBSCRIBE"
+      ],
+      "evidence": [
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:2604-2661",
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:33-38"
+      ]
+    },
+    {
+      "name": "Options /etc/default/idu2-mvb and fixed values /etc/idu2-mvb/quellen.conf",
+      "store_or_interface": "DS-011",
+      "access": "read",
+      "fields": [
+        "OPTIONEN",
+        "NAME=WERT lines"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:11-12",
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:118-119",
+        "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py:296-311"
+      ]
+    },
+    {
+      "name": "Signal list mvb-signale.tsv",
+      "store_or_interface": "DS-009",
+      "access": "read",
+      "fields": [
+        "port, telegramm, quelle, zyklus_ms, port_bytes, signal, typ, datentyp, byte, bit, bytes, faktor, einheit, senken, beschreibung"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:101-103",
+        "recipes-extended/idu2-mvb/files/idu2mvb/signale.py:23-41"
+      ]
+    },
+    {
+      "name": "Control socket /run/idu2-mvb.sock",
+      "store_or_interface": "IF-005",
+      "access": "write",
+      "fields": [
+        "socket file mode 0660 root:idu2-mvb or 0600"
+      ],
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py:91-120",
+        "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py:133-155"
+      ]
+    }
+  ],
+  "interfaces_used": [
+    "IF-001",
+    "IF-002",
+    "IF-005"
+  ],
+  "modules": [
+    "MOD-006",
+    "MOD-007",
+    "MOD-010",
+    "MOD-011"
+  ],
+  "related_ufs": [
+    "UF-004",
+    "UF-011",
+    "UF-012",
+    "UF-016",
+    "UF-017",
+    "UF-010"
+  ],
+  "non_functional": [
+    {
+      "aspect": "Availability / self-healing",
+      "observation": "Restart=on-failure with RestartSec=5; failed start-up or main loop always leaves the bus first.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:13-14",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:21-23"
+      ]
+    },
+    {
+      "aspect": "Start-up timing",
+      "observation": "Device open is retried every 1 s for up to 60 s (OEFFNEN_FRIST); SIGTERM is honoured within at most 0.1 s (WARTEN_HOECHSTENS).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:39-40",
+        "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py:64",
+        "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:51-52"
+      ]
+    },
+    {
+      "aspect": "Security (least privilege)",
+      "observation": "systemd sandboxing: NoNewPrivileges, ProtectSystem=strict, DevicePolicy=closed, RestrictAddressFamilies=AF_UNIX, SystemCallFilter=@system-service, CapabilityBoundingSet=CAP_DAC_OVERRIDE.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:16-57"
+      ]
+    },
+    {
+      "aspect": "Device permissions",
+      "observation": "udev gives /dev/mvb0 and /dev/mvblli0 mode 0666 (readable/writable by all users); exclusivity is enforced only by the driver's busy flag.",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/files/40-mvb.rules:14-15",
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:14",
+        "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c:1930-1935"
+      ]
+    },
+    {
+      "aspect": "Performance (start-up)",
+      "observation": "Python byte code is precompiled at build time (checked-hash) because /usr is read-only for the service.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:78-85"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "MVB",
+      "definition": "Multifunction Vehicle Bus; the train bus the display is attached to through the Pixy MVB/PC104 Extension Board (PCIe).",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/pixy-mvb_3.0.0.bb:1-4",
+        "recipes-extended/idu2-mvb/files/README.md:1-11"
+      ]
+    },
+    {
+      "term": "pixy-mvb / pixy-mvblli",
+      "definition": "Rebuilt, ABI-compatible replacements of the vendor binary modules: board driver (/dev/mvbN) and MVB link layer interface (/dev/mvblliN).",
+      "evidence": [
+        "recipes-kernel/pixy-mvb/pixy-mvb_3.0.0.bb:1-4",
+        "recipes-kernel/pixy-mvblli/pixy-mvblli_3.0.0.bb:1-4"
+      ]
+    },
+    {
+      "term": "IDU (IDU1 / IDU2)",
+      "definition": "Role of the display on the MVB: IDU1 'IDU Traktion' (device 238 = EEH) or IDU2 'IDU Wagen' (device 240 = F0H, default).",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py:1-2",
+        "recipes-extended/idu2-mvb/files/README.md:3-4"
+      ]
+    },
+    {
+      "term": "Traffic Memory (TM)",
+      "definition": "Memory of the MVB controller accessed by the link-layer driver; its ISA-bridge window is set up by the first open() of /dev/mvblli0.",
+      "evidence": [
+        "recipes-kernel/pixy-mvblli/files/41-mvblli.rules:16-20"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UC007-01",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "error_flows",
+      "question": "How must a missing/failed MVB card or a permanently failing idu2-mvb service be signalled to the operator or vehicle?",
+      "context": "If the card is absent or pixy-mvblli fails to load, idu2-mvb is never started (no /dev/mvblli0); if it fails repeatedly, systemd restarts it every 5 s. Apart from journal/kernel log lines no alarm, UI indication or health output exists in the analysed code.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Journal/kernel log is sufficient (current behaviour).",
+          "consequence": "Failure is only visible to a technician via SSH."
+        },
+        {
+          "id": "B",
+          "text": "Expose MVB health (e.g. via the status command or a DB row) and show it in the operator UI.",
+          "consequence": "Additional requirement on idu2-mvb and UI."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Without life sign the display is treated as absent by FLG/DIA1 (README); an operator-visible indication avoids silent loss of function."
+    },
+    {
+      "id": "Q-UC007-02",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "error_flows.E5",
+      "question": "Should a configuration error (exit code 2) stop restarting instead of looping every 5 s?",
+      "context": "optionen.py exits with code 2 on invalid options; the unit has Restart=on-failure and RestartSec=5 and no RestartPreventExitStatus.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep endless restart.",
+          "consequence": "Journal fills with the same error every 5 s."
+        },
+        {
+          "id": "B",
+          "text": "Add RestartPreventExitStatus=2.",
+          "consequence": "Unit stays failed until the configuration is fixed."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "An invalid configuration cannot heal itself by restarting."
+    },
+    {
+      "id": "Q-UC007-03",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "preconditions",
+      "question": "Is the PC104 variant of the extension board in scope for this product?",
+      "context": "40-mvb.rules handles board_type PC104 (no /dev/mvb symlink) but 41-mvblli.rules loads pixy_mvblli only for board_type MVB, so a PC104 board never starts idu2-mvb.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Only MVB boards are in scope.",
+          "consequence": "PC104 handling can be documented as unsupported."
+        },
+        {
+          "id": "B",
+          "text": "PC104 boards must be supported.",
+          "consequence": "Bring-up chain for PC104 must be specified."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "All runtime code (idu2-mvb, MVB link layer) targets the MVB variant."
+    },
+    {
+      "id": "Q-UC007-04",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "preconditions",
+      "question": "Must idu2-mvb wait for MariaDB (mysqld.service / myboard-db-setup.service) before going on the bus?",
+      "context": "idu2-mvb.service has no After=/Wants= on mysqld.service (unlike streamd.service), and datenbank.py states that the life sign continues even without MariaDB; DB threads reconnect later.",
+      "options": [
+        {
+          "id": "A",
+          "text": "No ordering; bus presence first (current behaviour).",
+          "consequence": "Role at boot comes from the role file / --rolle until MariaDB answers (UC-009)."
+        },
+        {
+          "id": "B",
+          "text": "Order after MariaDB.",
+          "consequence": "Later bus presence; role known from the start."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Matches the documented design intent that DB problems must not disturb the life sign."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-kernel/pixy-mvb/pixy-mvb_3.0.0.bb",
+      "recipes-kernel/pixy-mvb/files/40-mvb.rules",
+      "recipes-kernel/pixy-mvb/files/pixy-mvb.c",
+      "recipes-kernel/pixy-mvblli/pixy-mvblli_3.0.0.bb",
+      "recipes-kernel/pixy-mvblli/files/41-mvblli.rules",
+      "recipes-kernel/pixy-mvblli/files/pixy-mvblli.c",
+      "recipes-core/packagegroups/packagegroup-pixy-mvb.bb",
+      "recipes-extended/images/myboard-image.bb",
+      "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb",
+      "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules",
+      "recipes-extended/idu2-mvb/files/idu2-mvb.service",
+      "recipes-extended/idu2-mvb/files/idu2-mvb.default",
+      "recipes-extended/idu2-mvb/files/idu2-mvb.py",
+      "recipes-extended/idu2-mvb/files/README.md",
+      "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/dds.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/softkeys.py",
+      "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py"
+    ],
+    "statements_total": 59,
+    "statements_with_evidence": 59
+  }
+}

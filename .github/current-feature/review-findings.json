@@ -1,0 +1,171 @@
+{
+  "findings": [
+    {
+      "issueNr": "ISSUE-001",
+      "reviewPass": "Code Quality",
+      "category": "Correctness/Regression",
+      "severity": "HIGH",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py",
+      "lines": "144",
+      "description": "befehle.get(befehl) raises uncaught TypeError for list/dict befehl (unhashable) -> service crash, no life sign, beenden() skipped; check isinstance(befehl, str) and catch Exception per command with error reply",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "Steuerung.anfrage: non-dict JSON and non-str befehl -> error reply; each command wrapped in try/except Exception (journal log + 'interner Fehler')."
+    },
+    {
+      "issueNr": "ISSUE-002",
+      "reviewPass": "Security",
+      "category": "Access Control",
+      "severity": "HIGH",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py",
+      "lines": "57",
+      "description": "Control socket chmod 0666 on root service without auth: any local process can 'setzen' arbitrary source signals onto the train bus (door test, HVAC, lights), bypassing softkey allow-list; use dedicated group 0660, SO_PEERCRED check, restrict setzen",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "Socket 0660 root:idu2-mvb (--socket-gruppe, default idu2-mvb); group missing or chown refused -> 0600 + journal warning, never 0666. Recipe: inherit useradd, USERADD_PACKAGES, GROUPADD_PARAM:${PN} = '--system idu2-mvb'. Unit: SupplementaryGroups=idu2-mvb (file owner may chgrp to own group -> no CAP_CHOWN needed, bounding set unchanged). SO_PEERCRED check on accept: root, service uid, or socket group as process gid / per /etc/group (os.getgrouplist) / running supplementary groups (/proc/PID/status, so client units with SupplementaryGroups= work); otherwise 'nicht berechtigt' + close + journal; no SO_PEERCRED -> file permissions only. README + idu2-mvb.default document access and how to add a non-root client. setzen not further restricted (group gate covers it); myboard-webgui-api runs as root, unchanged."
+    },
+    {
+      "issueNr": "ISSUE-003",
+      "reviewPass": "Testing",
+      "category": "Coverage",
+      "severity": "HIGH",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/__init__.py",
+      "lines": "1",
+      "description": "0% automated test coverage for idu2mvb package after ~2300-line refactor; add pytest for signale, dds_saetze/dds_meldungen, sql_values, Steuerung.anfrage, parse_args, Quellen pulse/mit_bild (fake Mvb)",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "pytest suite in files/tests/ (not fetched by SRC_URI file://idu2mvb, not installed): signale, dds, datenbank (sql_values, empty PdVonDb), optionen, quellen, steuerung (socket rights, peer check, limits, commands), dienst (endian_uebernehmen, life-sign catch-up), prozessdaten/rolle/softkeys; fakes for Mvb/PdDb/clock, no device/DB. WSL Python 3.12: 127 passed, coverage 61% total (signale/optionen/softkeys 100%, prozessdaten 98%, quellen 90%, dds 89%, steuerung 86%). Windows Python 3.13: 62 passed, 5 Linux-only modules skipped. README section 'Tests'."
+    },
+    {
+      "issueNr": "ISSUE-004",
+      "reviewPass": "Memory Management",
+      "category": "Correctness/Resources",
+      "severity": "MEDIUM",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py",
+      "lines": "303",
+      "description": "main() lacks try/finally around laufen()/beenden(): failure after einrichten (e.g. Steuerung bind OSError) or loop exception skips abmelden, STOP, DSW reset and socket unlink; wrap in try/finally and catch+log per pass",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "main(): try/finally around laufen() -> beenden(), exception logged and re-raised; starten() cleans up on exceptions after opening the device; beenden() tolerant of partial init and idempotent; Steuerung closes/unlinks its socket if bind/chmod/listen fails; neu_starten only after beenden."
+    },
+    {
+      "issueNr": "ISSUE-005",
+      "reviewPass": "Security",
+      "category": "DoS/Input Validation",
+      "severity": "MEDIUM",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py",
+      "lines": "102",
+      "description": "Unbounded per-client buffer (no newline grows forever) and unbounded clients; deeply nested JSON raises uncaught RecursionError (line 139 catches only ValueError); add 64 KiB max line, max clients, catch RecursionError",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "Module constants ZEILE_HOECHSTENS=64 KiB (error 'Anfrage zu lang' + disconnect) and CLIENTS_HOECHSTENS=8 (extra accept closed); RecursionError treated as invalid JSON."
+    },
+    {
+      "issueNr": "ISSUE-006",
+      "reviewPass": "Code Quality",
+      "category": "Correctness/Thread Safety",
+      "severity": "MEDIUM",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py",
+      "lines": "245",
+      "description": "Endianness learned later by pd-db thread after quellen.conf fixed values were encoded big-endian; buffers never re-encoded, worker thread mutates signal dicts used by main thread, --ohne-db never applies LITTLE; read Endianness once at startup or re-encode in main thread",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "PdDb works on own signal copies; abgleichen posts learned Endianness via SimpleQueue; Dienst.endian_uebernehmen (main thread) enqueues an 'endian' entry into PdDb's queue first, then switches main-thread dicts and re-encodes source buffers (Quellen.endian_umstellen: pd_wert old order -> pd_kodieren new order), port sent immediately. Fixed value 3 stays 3 in DB. --ohne-db still cannot learn LITTLE (no DB, by design)."
+    },
+    {
+      "issueNr": "ISSUE-007",
+      "reviewPass": "Code Quality",
+      "category": "Correctness",
+      "severity": "MEDIUM",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/signale.py",
+      "lines": "103",
+      "description": "float/datetime ignore ordnung() in pd_wert/pd_kodieren (also line 171) while value_text honours it; LITTLE float 256 reads back as 1; use consistent byte order for all types or reject LITTLE for non-integer",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "float honours ordnung() (previous round); datetime now per field ordnung(s)+'IH' in pd_wert and pd_kodieren, BIG bit-identical to HEAD."
+    },
+    {
+      "issueNr": "ISSUE-008",
+      "reviewPass": "Performance",
+      "category": "Correctness/Performance",
+      "severity": "MEDIUM",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py",
+      "lines": "300",
+      "description": "Role without source signals builds 'Frame IN ()' -> SQL syntax error, thread reconnects every second forever, logged once; do not start PdVonDb when empty and use placeholders for ports",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "Resolved in previous round."
+    },
+    {
+      "issueNr": "ISSUE-009",
+      "reviewPass": "Code Quality",
+      "category": "Input Validation",
+      "severity": "MEDIUM",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py",
+      "lines": "57",
+      "description": "--takt not validated (0/negative -> busy loop), dienst.py:267 'lz_naechster += takt' lacks catch-up guard, missing/non-numeric option value -> IndexError/ValueError traceback; range-check 0.1-10 s, add catch-up, clean argument errors",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "parse_args table-driven with ranges (--takt 0.1-10 s, --softkey-dauer 0.1-10, --bild-wartezeit 0-5, --md-takt/--md-takt-dds/--db-takt 1-1000 ms, --anzahl 1-255); missing value, non-numeric, NaN, out of range or unknown option -> one stderr line 'idu2-mvb: ...' + exit 2, no traceback. lebenszeichen_zaehlen: more than one period behind -> resync to now + takt (no burst); clock set back -> resync instead of silence."
+    },
+    {
+      "issueNr": "ISSUE-010",
+      "reviewPass": "Architecture",
+      "category": "Thread Safety",
+      "severity": "LOW",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py",
+      "lines": "349",
+      "description": "PdVonDb reads PdDb.in_db from another thread without lock while abgleichen replaces the dict; relies on GIL; use a lock or queued copy",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "PdDb.lock guards all in_db mutations; PdVonDb reads snapshots via PdDb.in_db_kopie()."
+    },
+    {
+      "issueNr": "ISSUE-011",
+      "reviewPass": "Memory Management",
+      "category": "Resource Leak/Performance",
+      "severity": "LOW",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/dds.py",
+      "lines": "299",
+      "description": "Unfinished DIA1 connections never expire; aborted transfer keeps 50 ms polling and buffer forever; store timestamp and expire after ABFRAGE_TIMEOUT",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "DIA1 connections store last-frame time t (CR and each DT); Dia1.verbindungen_pruefen (called from check_timeout every loop pass) drops connections idle longer than ABFRAGE_TIMEOUT incl. buffer, one journal line each; polling falls back to --md-takt when nothing is pending."
+    },
+    {
+      "issueNr": "ISSUE-012",
+      "reviewPass": "Security",
+      "category": "Configuration/Hardening",
+      "severity": "LOW",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2-mvb.service",
+      "lines": "12",
+      "description": "Service runs as root without systemd hardening (NoNewPrivileges, ProtectSystem, ProtectHome, PrivateTmp, DeviceAllow) and hard-codes /usr/bin paths; harden while allowing /dev/mvblli0, MariaDB socket, /var/lib/idu2-mvb",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "Unit hardened (NoNewPrivileges, ProtectSystem=strict, StateDirectory, ReadWritePaths=/run, DevicePolicy=closed, DeviceAllow /dev/mvblli0 rw + /dev/mvb0 r (driver filp_open in process context), Protect*/Restrict*, SystemCallFilter, CapabilityBoundingSet=CAP_DAC_OVERRIDE); README section 'Dienst (systemd)'. ExecStart paths unchanged (ISSUE-013 skipped). systemd-analyze verify OK, exposure 2.1."
+    },
+    {
+      "issueNr": "ISSUE-013",
+      "reviewPass": "Architecture",
+      "category": "Build/Config",
+      "severity": "LOW",
+      "filePath": "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb",
+      "lines": "56",
+      "description": "No precompiled .pyc: root writes unowned __pycache__ into /usr/lib/idu2-mvb and recompiles on read-only rootfs; idu2-mvb.py:15 hard-codes /usr/lib/idu2-mvb instead of nonarch_libdir; compileall in do_install + package, sed path at install",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "do_install: sed '/usr/lib/idu2-mvb' -> '${nonarch_libdir}/idu2-mvb' in installed idu2-mvb.py with grep -qF || bbfatal guard; ${PYTHON} -m compileall -q -s ${D} -p / --invalidation-mode checked-hash (python3native already inherited, native = target Python version); FILES ${nonarch_libdir}/idu2-mvb covers __pycache__; source literal unchanged. Simulated in WSL (checked-hash flags, co_filename without ${D}, import from read-only tree). BitBake not available: static review only."
+    },
+    {
+      "issueNr": "ISSUE-014",
+      "reviewPass": "Code Quality",
+      "category": "Dead Code",
+      "severity": "LOW",
+      "filePath": "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py",
+      "lines": "213",
+      "description": "except InterruptedError around select is dead since Python 3.5 (PEP 475) and the docstring is misleading; remove or correct",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "Resolved in previous round."
+    },
+    {
+      "issueNr": "ISSUE-015",
+      "reviewPass": "Code Quality",
+      "category": "Documentation",
+      "severity": "LOW",
+      "filePath": "recipes-extended/idu2-mvb/files/quellen.conf",
+      "lines": "23",
+      "description": "Stale reference 'SOFTKEY_BILD in idu2-mvb.py' (now idu2mvb/softkeys.py); --softkey-dauer and --rolle-datei undocumented in idu2-mvb.default; update both",
+      "resolutionStatus": "RESOLVED",
+      "resolutionNote": "Resolved in previous round."
+    }
+  ],
+  "reviewedAt": "2026-12-21T14:32:52.481Z",
+  "resolutionUpdatedAt": "2026-12-21T17:30:00+01:00"
+}

@@ -1,0 +1,128 @@
+{
+  "schema_version": "1.0",
+  "id": "UF-002",
+  "title": "Bus description to signal list conversion (mvbtrak2tsv.py): telegram/signal parsing, bit normalisation, MVB type mapping, port size rules, per-line charset detection, TSV output",
+  "status": "draft",
+  "module": "MOD-011",
+  "summary": "Build-time script recipes-extended/idu2-mvb/files/mvbtrak2tsv.py converts the customer's private MVB bus description ('MVB (trak).txt', set via MVB_BUSBESCHREIBUNG) into the tab-separated signal list mvb-signale.tsv that idu2-mvb loads at runtime. It decodes each line with a guessed charset (CP850 or Windows-1252), parses $TELEGRAM / $SRCSIG / $SINKMEMB records plus ';' description lines, maps MVB types to normalised datentyp/length/factor/unit, derives the port length (explicit B<n> field or the last occupied byte rounded up to 2/4/8/16/32), and writes one row per signal that IDU1 or IDU2 sends or receives. The recipe runs it in do_compile and installs the result to /usr/share/idu2-mvb/; without the private file the image builds with a warning and the service runs without process data. No unit test exists; behaviour was additionally verified by running the script on a synthetic input in a temp directory (2026-12-22).",
+  "symbols": [
+    {"name": "ROLLEN", "kind": "macro", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:75", "signature": "ROLLEN = ('IDU1', 'IDU2')"},
+    {"name": "ANALOG_FAKTOR", "kind": "macro", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:77", "signature": "ANALOG_FAKTOR = 25 / 1024  # 100 % / 0x1000"},
+    {"name": "TYPEN", "kind": "macro", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:80", "signature": "TYPEN: MVB type -> (datentyp, bytes, faktor, einheit); bytes 0 = one bit"},
+    {"name": "PORTGROESSEN / SPALTEN", "kind": "macro", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:100-103", "signature": "PORTGROESSEN = (2, 4, 8, 16, 32); SPALTEN = 15 output column names"},
+    {"name": "zeile_dekodieren", "kind": "function", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:109", "signature": "zeile_dekodieren(roh: bytes) -> str"},
+    {"name": "typ_info", "kind": "function", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:116", "signature": "typ_info(typ: str) -> (datentyp, bytes, faktor, einheit)"},
+    {"name": "belegt_bis", "kind": "function", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:128", "signature": "belegt_bis(sig: dict) -> int  # first byte after the signal"},
+    {"name": "einlesen", "kind": "function", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:136", "signature": "einlesen(pfad: str) -> list[telegram dict]"},
+    {"name": "portgroesse", "kind": "function", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:191", "signature": "portgroesse(tgm: dict) -> int"},
+    {"name": "main", "kind": "script", "location": "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:207", "signature": "mvbtrak2tsv.py BUSBESCHREIBUNG > mvb-signale.tsv  (exit 0, or 2 on wrong usage)"},
+    {"name": "do_compile (idu2-mvb recipe)", "kind": "script", "location": "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:55", "signature": "${PYTHON} ${S}/mvbtrak2tsv.py \"${MVB_BUSBESCHREIBUNG}\" > ${B}/mvb-signale.tsv"}
+  ],
+  "inputs": [
+    {"name": "BUSBESCHREIBUNG (argv[1])", "type": "file path (bytes read in binary mode)", "constraints": "Exactly one argument. Customer document 'MVB (trak).txt', not in the repository; path from MVB_BUSBESCHREIBUNG (reference config: ${TOPDIR}/../private/mvb-trak.txt).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:208-212", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:140", "build-conf/local.conf:343", "SETUP.md:30-39"]},
+    {"name": "$TELEGRAM line", "type": "text record", "constraints": "'$TELEGRAM <name> <quelle> <port> <zykluszeit_ms> [B<n>]' with at least 5 fields; port decimal or hex with H suffix (e.g. D38H); cycle = leading digits of field 5; optional 6th field B<n> = port length in bytes.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:10-21", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:155-171"]},
+    {"name": "$SRCSIG line", "type": "text record", "constraints": "'$SRCSIG <signal> <typ> <byte_ofs> <bit_ofs> [; comment]' with at least 5 fields, only after a valid $TELEGRAM; byte_ofs and bit_ofs must be decimal integers.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:13", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:172-180"]},
+    {"name": "$SINKMEMB line", "type": "text record", "constraints": "'$SINKMEMB <empfaenger>' with at least 2 fields, only after a $SRCSIG; may repeat.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:14", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:181-183"]},
+    {"name": "';' description lines", "type": "text", "constraints": "Lines starting with ';' after a signal/sink line are collected as description; a text starting with '-', '=', '*' or '$' ends collection (separator or commented-out record).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:15-16", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:143-149"]}
+  ],
+  "outputs": [
+    {"name": "mvb-signale.tsv (stdout)", "type": "tab-separated text", "description": "Header line '# ' + column names, then one row per signal with 15 columns: port, telegramm, quelle, zyklus_ms, port_bytes, signal, typ, datentyp, byte, bit, bytes, faktor, einheit, senken (comma-joined), beschreibung (description lines joined with ' / ', tabs replaced by spaces).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:69", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:101-103", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:214-227"]},
+    {"name": "stderr diagnostics", "type": "text", "description": "Warnings for unknown types ('unbekannter Typ ... als bytes (2) uebernommen'), telegrams without port/cycle, B<n> smaller than occupied bytes, more than 32 bytes occupied, and a final summary '<n> Telegramme gelesen, <m> Signale fuer IDU1/IDU2'.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:123-124", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:161", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:195-196", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:202-203", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:229-230"]},
+    {"name": "exit code", "type": "int", "description": "0 on success, 2 if the argument count is wrong (usage on stderr).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:208-211", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:231-235"]},
+    {"name": "Installed signal list", "type": "file /usr/share/idu2-mvb/mvb-signale.tsv", "description": "Installed only if do_compile produced it; default --signale path of the service.", "evidence": ["recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:106-109", "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py:19"]}
+  ],
+  "side_effects": [
+    {"description": "Reads the bus description file; writes only to stdout/stderr (no files created by the script itself).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:140-141", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:213-230"]},
+    {"description": "The recipe removes any previous ${B}/mvb-signale.tsv, emits bbwarn and skips generation when MVB_BUSBESCHREIBUNG is empty or the file is missing, and adds the file to do_compile file-checksums so the recipe rebuilds when the description changes.", "evidence": ["recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:44-65"]}
+  ],
+  "dependencies": [
+    {"name": "Python 3 (python3native: ${PYTHON}), modules re and sys", "kind": "external", "evidence": ["recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:26", "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:62", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:72-73"]},
+    {"name": "Private bus description 'MVB (trak).txt' (customer document, out of tree)", "kind": "external", "evidence": ["recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:38-44", "SETUP.md:23-24"]},
+    {"name": "Consumer signale.signale_laden (expects exactly 15 tab-separated columns, UTF-8)", "kind": "internal", "evidence": ["recipes-extended/idu2-mvb/files/idu2mvb/signale.py:35-41"]}
+  ],
+  "algorithm": [
+    {"step": 1, "description": "Per-line charset: if the raw line contains any Windows-1252 umlaut byte (E4 F6 FC C4 D6 DC DF) and none of the CP850 umlaut bytes (81 84 94 8E 99 9A), decode as cp1252, otherwise as cp850; errors='replace'. Then strip CR/LF and whitespace.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:66-67", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:105-113", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:142"]},
+    {"step": 2, "description": "Comment lines (';'): text after ';' is appended to the current signal's description while collection is active; text starting with - = * $ stops collection.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:143-149"]},
+    {"step": 3, "description": "Record lines: split code and trailing comment at the first ';', split code on whitespace, skip empty lines, stop description collection.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:150-154"]},
+    {"step": 4, "description": "$TELEGRAM: parse port (decimal, or hex with H/h suffix, e.g. 0D38H -> 3384), cycle (leading digits, e.g. '64ms' -> 64) and optional B<n>; create telegram {name, quelle, port, zyklus, signale[], laenge}. Invalid port/cycle -> stderr message and current telegram reset to None (its following signals are ignored).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:155-171"]},
+    {"step": 5, "description": "$SRCSIG: byte = byte_ofs, bit = bit_ofs; for all types except BIT and BOOLEAN1 normalise byte += bit // 8, bit %= 8 (e.g. 'CARD8 0 8' -> byte 1). For BIT/BOOLEAN1 the raw bit_ofs is kept and may exceed 7 (consumer computes byte + bit // 8, bit % 8). The trailing comment becomes the first description line.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:172-180", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:30-37", "recipes-extended/idu2-mvb/files/idu2mvb/signale.py:105-109"]},
+    {"step": 6, "description": "Bit numbering: bit_ofs counts on from byte_ofs, byte by byte, starting at the least significant bit of each byte; bit lies in byte byte_ofs + bit_ofs/8 at position bit_ofs % 8. The docstring justifies this with the I/O device comments ('BIT 0 7 ;(Bit 15)', 'BIT 0 8 ;(Bit 0)') and with the traffic-memory dump (all 60 set sink bits fall on signals).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:30-37"]},
+    {"step": 7, "description": "$SINKMEMB appends the receiver to the current signal. Any other $-keyword ends the current signal; $DEVICE, $EXTDEV, $BUS, $PARA also end the current telegram.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:181-187"]},
+    {"step": 8, "description": "Type mapping (TYPEN): BIT, BOOLEAN1 -> bool (0 bytes = one bit); CARD8 -> uint8 (1); CARD16, WORD, GANZOHNE -> uint16 (2); CARD32 -> uint32 (4); UINT64 -> uint64 (8); INT16 -> int16 (2); ANALOG, BIFRACT800 -> float (2, faktor 25/1024, unit '%'); TIMEDATE48 -> datetime (6, unit 'UTC'); AR_CHAR8_8/16/32 and AR8/16/32 -> string (8/16/32). Other AR<n> / AR_CHAR8_<n> -> string of n bytes; anything else -> 'bytes' of 2 bytes with a stderr warning.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:39-64", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:79-99", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:116-125"]},
+    {"step": 9, "description": "Port size: belegt = max over signals of first byte after the signal (bool: byte + bit//8 + 1; else byte + length), default 2 for no signals. If B<n> is given and n is in (2,4,8,16,32), use n (warn if signals reach beyond); otherwise the smallest of 2/4/8/16/32 >= belegt; if belegt > 32, warn and use 32. A B<n> not in the size list is ignored silently.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:18-28", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:128-133", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:191-204"]},
+    {"step": 10, "description": "Selection: a signal is written if its telegram source is IDU1 or IDU2 (own telegram -> all its signals) or if its sink list contains IDU1 or IDU2. Which rows apply is decided at runtime by role (signale_laden).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:6-8", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:216-221"]},
+    {"step": 11, "description": "Output: header, then rows; faktor printed via str() (1 or 0.0244140625); summary on stderr; return 0.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:214-231"]}
+  ],
+  "error_handling": [
+    {"condition": "Wrong number of command-line arguments", "behavior": "Usage text on stderr, exit code 2.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:208-211"]},
+    {"condition": "$TELEGRAM with unparsable port or cycle", "behavior": "'Telegramm ohne Port/Zyklus: <line>' on stderr; telegram and its signals skipped.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:157-163"]},
+    {"condition": "Unknown MVB type", "behavior": "Mapped to datentyp 'bytes' (2 bytes) with a stderr warning (printed each time typ_info is called, i.e. once from portgroesse/belegt_bis and once from main).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:116-125", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:130", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:222"]},
+    {"condition": "Signals occupy more bytes than B<n> declares, or more than 32 bytes", "behavior": "Warning on stderr; declared length (or 32) is still used, so the signal extends beyond the port and decodes as None at runtime (port too short).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:193-204", "recipes-extended/idu2-mvb/files/idu2mvb/signale.py:110-112"]},
+    {"condition": "Non-integer byte_ofs/bit_ofs in $SRCSIG, unreadable file", "behavior": "Not caught: int()/open() raise and the script terminates with a traceback and non-zero exit status.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:140", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:174"]},
+    {"condition": "Undecodable bytes in a line", "behavior": "Replaced (errors='replace'), no failure.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:112-113"]},
+    {"condition": "MVB_BUSBESCHREIBUNG not set or file missing at build time", "behavior": "bbwarn, no mvb-signale.tsv installed; at runtime signale_laden raises OSError, the service logs it and runs with only life sign and zeros (no process data).", "evidence": ["recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:57-60", "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:156-165", "recipes-extended/idu2-mvb/files/README.md:80-83"]}
+  ],
+  "used_by": [
+    {"uc_or_module": "UC-001 Build the target image (recipe idu2-mvb do_compile/do_install)", "evidence": ["recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:55-65", "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:106-109"]},
+    {"uc_or_module": "UF-003 signale_laden (runtime consumer of the TSV) -> UC-008, UC-010, UC-011, UC-012", "evidence": ["recipes-extended/idu2-mvb/files/idu2mvb/signale.py:23-41", "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py:156-160"]}
+  ],
+  "tests": [
+    {"file": "(none)", "covers": "No automated test of mvbtrak2tsv.py exists in the repo; the pytest suite covers only the consumer signale_laden with a hand-written TSV. The script docstring states a manual check against tests/mvbsnap/ports.txt.", "evidence": ["recipes-extended/idu2-mvb/files/tests/test_signale.py:177-200", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:25-28"]},
+    {"file": "tests/mvbsnap/ports.txt", "covers": "Traffic-memory port table from the vendor application (port, index, FC, size, SINK/SRC, page data) referenced as the reference for port lengths; it contains 74 port rows.", "evidence": ["tests/mvbsnap/ports.txt:1-75", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:25-28"]}
+  ],
+  "business_rules": [
+    {"id": "BR-001", "rule": "Port length = explicit B<n> of the telegram line if it is a valid MVB port size, otherwise the last occupied byte rounded up to 2, 4, 8, 16 or 32 bytes; reserve comments ('Noch 4 Bits & 28 Bytes frei') do not define the length.", "source": "code", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:18-25", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:191-204"]},
+    {"id": "BR-002", "rule": "A port with a wrong length stays at 'frisch = 0' on the bus (stated by the author).", "source": "doc", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:27-28"]},
+    {"id": "BR-003", "rule": "Only signals relevant to IDU1 or IDU2 are exported: all signals of telegrams sourced by IDU1/IDU2 and every signal with IDU1 or IDU2 as $SINKMEMB.", "source": "code", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:6-8", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:217-221"]},
+    {"id": "BR-004", "rule": "Bits are numbered LSB-first within each byte, continuing across bytes from byte_ofs; non-bit types with bit_ofs >= 8 are shifted to the next byte(s).", "source": "code", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:30-37", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:175-176"]},
+    {"id": "BR-005", "rule": "UINT64 NC-XTimeDate is treated as 8-byte unsigned (corrected bus description instead of AR8); its byte order comes from icn_datafields.Endianness, not from the bus description.", "source": "doc", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:47-51"]},
+    {"id": "BR-006", "rule": "The customer bus description is not part of the public layer; without it the image still builds (warning) and idu2-mvb runs without process data.", "source": "config", "evidence": ["recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:38-44", "SETUP.md:38-50"]}
+  ],
+  "glossary_terms": [
+    {"term": "Busbeschreibung ('MVB (trak).txt')", "definition": "Customer's MVB bus description listing telegrams, their signals and receivers; input of mvbtrak2tsv.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:2-16", "SETUP.md:30-32"]},
+    {"term": "Telegramm ($TELEGRAM)", "definition": "One MVB process-data port with name, source device, port number and cycle time in ms (optional length B<n>).", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:12", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:155-171"]},
+    {"term": "$SRCSIG", "definition": "Signal of a telegram with type, byte offset and bit offset.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:13", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:172-180"]},
+    {"term": "$SINKMEMB", "definition": "Receiver (sink member) of a signal; IDU1/IDU2 listed here means the IDU reads the signal.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:6-7", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:14"]},
+    {"term": "Zykluszeit", "definition": "Cycle time in ms of a telegram, exported as column zyklus_ms and used as polling/sending period.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:12", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:101", "recipes-extended/idu2-mvb/files/idu2mvb/prozessdaten.py:5-7"]},
+    {"term": "Portgroesse", "definition": "MVB process-data port length: 2, 4, 8, 16 or 32 bytes.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:23", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:100"]},
+    {"term": "GANZOHNE", "definition": "MVB type 'ganzzahlig ohne Vorzeichen' (unsigned integer), mapped to uint16.", "evidence": ["recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:44-45", "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py:86"]},
+    {"term": "Signalliste (mvb-signale.tsv)", "definition": "Generated TSV with one row per IDU-relevant signal; installed to /usr/share/idu2-mvb/.", "evidence": ["recipes-extended/idu2-mvb/files/idu2mvb/signale.py:3-7", "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb:106-109"]}
+  ],
+  "open_questions": [
+    {"id": "Q-UF002-01", "severity": "important", "issue": "ASSUMPTION", "field": "outputs", "question": "Should mvbtrak2tsv.py write its output explicitly as UTF-8 instead of relying on the stdout encoding of the build host?", "context": "The script writes decoded text (with umlauts from CP850/CP1252 lines) via sys.stdout without setting an encoding, while signale_laden reads the file as UTF-8. Running it on Windows produced cp1252 output that failed to decode as UTF-8 (verified 2026-12-22). The encoding on the Yocto build host depends on its locale/Python settings, which are not defined in the layer.", "options": [
+      {"id": "A", "text": "Reconfigure stdout to UTF-8 in the script (sys.stdout.reconfigure(encoding='utf-8'))", "consequence": "Deterministic output independent of the build locale."},
+      {"id": "B", "text": "Set PYTHONIOENCODING=utf-8 in do_compile", "consequence": "Fix limited to the recipe; manual runs remain locale-dependent."},
+      {"id": "C", "text": "Keep as is", "consequence": "Possible UnicodeDecodeError at service start on a non-UTF-8 build host; signale_laden does not catch it."}
+    ], "recommendation": "A", "recommendation_reason": "Producer and consumer then agree on UTF-8 by construction."},
+    {"id": "Q-UF002-02", "severity": "important", "issue": "MISSING", "field": "tests", "question": "Should the converter get automated tests (synthetic bus description fixtures) and should the documented check against tests/mvbsnap/ports.txt be reproducible?", "context": "No test covers einlesen/portgroesse/typ_info; the docstring claims 'alle 73 Ports' of ports.txt match, but ports.txt contains 74 port rows and the comparison cannot be repeated without the private bus description.", "options": [
+      {"id": "A", "text": "Add pytest cases with synthetic input (types, hex ports, B<n>, bit normalisation, charset)", "consequence": "Regression safety without exposing customer data."},
+      {"id": "B", "text": "Additionally add a private, non-committed comparison script against ports.txt", "consequence": "Reproducible verification of the port-length rule."},
+      {"id": "C", "text": "No tests", "consequence": "Parser regressions are only detected on the bus."}
+    ], "recommendation": "A", "recommendation_reason": "Cheap, deterministic and keeps customer data private."},
+    {"id": "Q-UF002-03", "severity": "informational", "issue": "AMBIGUITY", "field": "error_handling", "question": "Should a malformed $SRCSIG offset or a B<n> that is smaller than the occupied bytes fail the build instead of warning/aborting with a traceback?", "context": "int() on a non-numeric offset aborts the script with a traceback; a too-small B<n> only warns and produces signals that are never decodable. Whether the BitBake task fails on the non-zero exit status is not visible in the layer.", "options": [
+      {"id": "A", "text": "Fail explicitly (clear message, non-zero exit) for both cases", "consequence": "Bad descriptions cannot reach the image."},
+      {"id": "B", "text": "Warn and skip the offending signal", "consequence": "Image builds; affected signal missing."}
+    ], "recommendation": "A", "recommendation_reason": "A wrong port layout means wrong train data; failing early is safer."},
+    {"id": "Q-UF002-04", "severity": "informational", "issue": "AMBIGUITY", "field": "algorithm", "question": "Is the per-line charset heuristic (only six CP850 and seven CP1252 umlaut bytes checked) sufficient for the real bus description?", "context": "Lines without any of these bytes are decoded as CP850; other special characters (e.g. degree sign, accented letters) could be decoded with the wrong charset. Only description texts are affected, not signal names/types.", "options": [
+      {"id": "A", "text": "Keep heuristic", "consequence": "Descriptions may contain wrong characters in rare cases."},
+      {"id": "B", "text": "Convert the customer file to UTF-8 once and decode strictly", "consequence": "Deterministic, requires a preprocessing step."}
+    ], "recommendation": "A", "recommendation_reason": "Descriptions are informational only; no functional impact proven."}
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py",
+      "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb",
+      "recipes-extended/idu2-mvb/files/idu2mvb/signale.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py",
+      "recipes-extended/idu2-mvb/files/idu2mvb/prozessdaten.py",
+      "recipes-extended/idu2-mvb/files/README.md",
+      "recipes-extended/idu2-mvb/files/tests/test_signale.py",
+      "tests/mvbsnap/ports.txt",
+      "build-conf/local.conf",
+      "SETUP.md"
+    ],
+    "statements_total": 0,
+    "statements_with_evidence": 0
+  }
+}

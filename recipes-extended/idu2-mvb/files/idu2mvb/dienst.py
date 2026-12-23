@@ -9,17 +9,24 @@ und die Werte der Applikation, hoechstens bis zum naechsten Termin, und
 erledigt dann der Reihe nach:
 
     1. Anfragen ueber den Socket (steuerung)
-    2. Werte der Applikation aus icn_datafields (PdVonDb -> Quellen)
-    3. Rolle aus icn.display_id_selected (bei Wechsel: Schleife endet)
-    4. Message-Frames von DIA1 abholen (fester Takt, siehe unten)
-    5. Prozessdaten der faelligen Sink-Ports lesen
-    6. Lebenszeichen im Sekundentakt (--takt) hochzaehlen
-    7. Source-Ports senden, die faellig oder geaendert sind
+    2. Byte-Reihenfolge, die PdDb aus icn_datafields gelernt hat
+       (endian_uebernehmen: gesendete Werte neu kodiert)
+    3. Werte der Applikation aus icn_datafields (PdVonDb -> Quellen)
+    4. Rolle aus icn.display_id_selected (bei Wechsel: Schleife endet)
+    5. Message-Frames von DIA1 abholen (fester Takt, siehe unten)
+    6. Prozessdaten der faelligen Sink-Ports lesen
+    7. Lebenszeichen im Sekundentakt (--takt) hochzaehlen
+    8. Source-Ports senden, die faellig oder geaendert sind
+
+Beenden (Dienst.beenden) laeuft immer, wenn das Geraet offen war - auch
+nach einem Fehler beim Start oder in der Hauptschleife; der Fehler kommt
+danach weiter (Exit-Code ungleich 0, systemd startet neu).
 
 Message-Frames nimmt der Treiber per Interrupt in einen Ring an; abgeholt
 werden sie alle --md-takt-dds ms (50), solange eine DDS-Abfrage laeuft oder
-eine Verbindung zu DIA1 offen ist, sonst alle --md-takt ms (64) - auch ohne
-Abfrage, sonst laeuft der Ring ueber.
+eine Verbindung zu DIA1 offen ist (eine abgebrochene verfaellt nach
+dds.ABFRAGE_TIMEOUT), sonst alle --md-takt ms (64) - auch ohne Abfrage,
+sonst laeuft der Ring ueber.
 """
 
 import os
@@ -57,6 +64,12 @@ class Dienst:
         self.md_naechste = 0.0      # naechstes Abholen der Message-Frames
         self.md_abholungen = 0
         self.abgewiesen = {}        # Signal -> zuletzt gemeldeter Fehler
+        # Teile, die beenden abbaut - None, solange nicht eingerichtet
+        self.mvb = None
+        self.angemeldet = False     # einrichten gelungen: abmelden
+        self.steuerung = None
+        self.pd_db = None
+        self.endian_offen = {}      # Name -> Reihenfolge, noch nicht an PdDb
 
     def anhalten(self, signum=None, frame=None):
         self.stop = True
@@ -64,15 +77,30 @@ class Dienst:
     # ------------------------------------------------------------ Start
 
     def starten(self):
-        """Alles einrichten; False (mit Meldung), wenn es nicht geht."""
-        o = self.o
+        """Alles einrichten; False (mit Meldung), wenn es nicht geht. Bricht
+        es nach dem Oeffnen des Geraets mit einer Ausnahme ab, ist vorher
+        aufgeraeumt (beenden) - die Ausnahme kommt weiter."""
         self.mvb = treiber.oeffnen()
         if self.mvb is None:
             return False
+        try:
+            return self.teile_einrichten()
+        except BaseException as e:
+            log("Start abgebrochen: %r" % e)
+            self.beenden()
+            raise
+
+    def teile_einrichten(self):
+        """starten ab dem offenen Geraet."""
+        o = self.o
         self.rolle, herkunft = startrolle(o)
         # ls: (Port, Laenge, Zykluszeit) des Lebenszeichens, weitere ebenso
         self.adresse, ls, self.weitere = ROLLEN[self.rolle]
         self.signale = self.signale_laden()
+        # dieselben dicts wie in Quellen und PdAbfrage (endian_uebernehmen)
+        self.je_name = {}
+        for s in self.signale:
+            self.je_name.setdefault(s["name"], []).append(s)
         self.pd_db = self.pd_db_starten()
         senken = {}
         if self.pd_db:
@@ -98,15 +126,18 @@ class Dienst:
         except OSError as e:
             log("Einrichtung fehlgeschlagen: %s" % os.strerror(e.errno))
             self.mvb.schliessen()
+            self.mvb = None
             return False
+        self.angemeldet = True
         self.pd = (PdAbfrage(self.mvb, senken, self.pd_db, self.signale)
                    if senken else None)
-        # Werte der Applikation aus den Source-Zeilen der Tabelle
+        # Werte der Applikation aus den Source-Zeilen der Tabelle; ohne
+        # gesendete Signale gibt es keine Zeile dafuer, also keinen Thread
         self.von_db = (PdVonDb(o["db_socket"],
                                list(self.quellen.signale.values()),
                                self.pd_db, o["db_takt"])
-                       if self.pd_db else None)
-        self.steuerung = Steuerung(o["socket"], self)
+                       if self.pd_db and self.quellen.signale else None)
+        self.steuerung = Steuerung(o["socket"], self, o["socket_gruppe"])
         self.start_melden(ls[0])
 
         rolle_db = rolle_aus_db(o, self.pd_db.pymysql if self.pd_db else None)
@@ -181,8 +212,10 @@ class Dienst:
             self.durchlauf()
 
     def durchlauf(self):
-        if not self.warten():
-            return
+        self.warten()
+        if self.stop:
+            return              # SIGTERM/SIGINT: gleich beenden
+        self.endian_uebernehmen()
         self.werte_der_applikation()
         neu = self.rollenwechsel.pruefen()
         if neu:
@@ -199,23 +232,41 @@ class Dienst:
 
     def warten(self):
         """Bis zum naechsten Termin auf den Socket und die Werte der
-        Applikation warten, Anfragen gleich bearbeiten. False, wenn ein
-        Signal das Warten unterbrochen hat (dann gleich die Schleife neu)."""
+        Applikation warten, Anfragen gleich bearbeiten.
+
+        SIGTERM/SIGINT unterbrechen select() nicht (PEP 475): Python ruft
+        anhalten auf und wartet die restliche Zeit weiter, hoechstens
+        WARTEN_HOECHSTENS - danach sieht durchlauf self.stop."""
         bald = min(self.quellen.naechste(), self.lz_naechster,
                    self.md_naechste)
         if self.pd and self.pd.faellig:
             bald = min(bald, self.pd.naechste())
         wait = min(WARTEN_HOECHSTENS, max(0.0, bald - time.time()))
-        try:
-            bereit, _, _ = select.select(
-                self.steuerung.sockets()
-                + ([self.von_db.fd] if self.von_db else []), [], [], wait)
-        except InterruptedError:
-            return False
+        bereit, _, _ = select.select(
+            self.steuerung.sockets()
+            + ([self.von_db.fd] if self.von_db else []), [], [], wait)
         # von_db.fd: abgeholt wird in werte_der_applikation, bei jedem
         # Durchlauf
         self.steuerung.bearbeiten(bereit)
-        return True
+
+    def endian_uebernehmen(self):
+        """Byte-Reihenfolge, die PdDb aus icn_datafields.Endianness gelernt
+        hat, auf die Signale hier uebertragen - nur die Hauptschleife
+        aendert sie. Erst geht die Umstellung in die Warteschlange von PdDb
+        (vor den neu kodierten Portdaten); ist die voll, bleibt sie fuer den
+        naechsten Durchlauf liegen. Gesendete Werte kodiert
+        Quellen.endian_umstellen neu, der Port geht gleich hinaus."""
+        if not self.pd_db:
+            return
+        self.endian_offen.update(self.pd_db.endian_abholen())
+        for name, endian in list(self.endian_offen.items()):
+            if not self.pd_db.endian_setzen(name, endian):
+                return
+            del self.endian_offen[name]
+            for s in self.je_name.get(name, ()):
+                grund = self.quellen.endian_umstellen(s, endian)
+                if grund:
+                    log("Byte-Reihenfolge %s: %s" % (name, grund))
 
     def werte_der_applikation(self):
         """Werte, die die Applikation in die Source-Zeilen geschrieben hat,
@@ -262,9 +313,18 @@ class Dienst:
                 self.steuerung.senden(cl, erg)
 
     def lebenszeichen_zaehlen(self):
-        if time.time() < self.lz_naechster:
+        jetzt = time.time()
+        takt = self.o["takt"]
+        if jetzt < self.lz_naechster:
+            # Uhr zurueckgestellt: nicht bis zur alten Zeit schweigen
+            if self.lz_naechster - jetzt > takt:
+                self.lz_naechster = jetzt + takt
             return
-        self.lz_naechster += self.o["takt"]
+        self.lz_naechster += takt
+        # mehr als einen Takt hinterher (Uhr vorgestellt, Schleife hing):
+        # einmal zaehlen, nicht im Schnelldurchlauf nachholen
+        if self.lz_naechster <= jetzt:
+            self.lz_naechster = jetzt + takt
         self.lebenszeichen = (self.lebenszeichen + 1) & 0xFFFF
         self.quellen.lebenszeichen(self.lebenszeichen)
         if time.time() - self.letzte_meldung >= LEBENSMELDUNG:
@@ -277,10 +337,26 @@ class Dienst:
     # ---------------------------------------------------------- Beenden
 
     def beenden(self):
-        """Socket schliessen, Geraet vom Bus nehmen."""
-        self.steuerung.schliessen()
-        self.mvb.abmelden(self.o["dsw_md"])
-        log("beendet, letztes Lebenszeichen %04X" % self.lebenszeichen)
+        """Socket schliessen, Geraet vom Bus nehmen - auch, wenn starten
+        nur zum Teil durchlief (Teile, die es nicht gibt, sind None). Ein
+        zweiter Aufruf tut nichts; Fehler dabei kommen nur ins Journal."""
+        if self.steuerung is not None:
+            try:
+                self.steuerung.schliessen()
+            except Exception as e:
+                log("Steuersocket nicht geschlossen: %r" % e)
+            self.steuerung = None
+        if self.mvb is not None:
+            try:
+                if self.angemeldet:
+                    self.mvb.abmelden(self.o["dsw_md"])
+                else:
+                    self.mvb.schliessen()
+            except Exception as e:
+                log("Geraet nicht geschlossen: %r" % e)
+            self.mvb = None
+            self.angemeldet = False
+            log("beendet, letztes Lebenszeichen %04X" % self.lebenszeichen)
 
 
 def neu_starten(rolle):
@@ -303,10 +379,18 @@ def main():
     dienst = Dienst(o)
     signal.signal(signal.SIGTERM, dienst.anhalten)
     signal.signal(signal.SIGINT, dienst.anhalten)
+    # wirft starten, hat es schon aufgeraeumt
     if not dienst.starten():
         return 1
-    dienst.laufen()
-    dienst.beenden()
+    try:
+        dienst.laufen()
+    except BaseException as e:
+        # nach beenden weiter: Exit-Code ungleich 0, systemd startet neu
+        log("Hauptschleife abgebrochen: %r" % e)
+        raise
+    finally:
+        dienst.beenden()
+    # erst nach beenden: Geraet und Socket sind zu
     if dienst.wechsel:
         neu_starten(dienst.wechsel)
     return 0

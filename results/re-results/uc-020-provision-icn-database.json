@@ -1,0 +1,726 @@
+{
+  "schema_version": "1.0",
+  "id": "UC-020",
+  "title": "Provision the icn database and users at every boot",
+  "status": "draft",
+  "priority": "high",
+  "summary": "At every boot the oneshot unit myboard-db-setup.service (after mysqld.service) runs /usr/libexec/myboard-db-setup as root via the MariaDB unix socket. It creates database icn, imports the customer's icn_setup.sql (phpMyAdmin export, baked into the image at build time) only when its SHA-256 differs from the last successful import (dropping the tables it defines first), and then always applies db-setup.sql: removes anonymous users and the test DB, migrates legacy myboard.* tables into icn, creates the own tables (werte, dds_meldungen, dds_stand, tasten) if missing, and creates/updates the DB users streamd, nobody, tasten (unix_socket), icn (password), root (unix_socket or password) and admin@'%' (password, all privileges).",
+  "actors": [
+    {
+      "name": "myboard-db-setup.service (systemd oneshot)",
+      "type": "system",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:1-17",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:28-31"
+      ]
+    },
+    {
+      "name": "MariaDB server (mysqld.service, first-start base install by install_db.service)",
+      "type": "system",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:3-7",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:95-98"
+      ]
+    },
+    {
+      "name": "Image builder (provides private icn_setup.sql via ICN_SETUP_SQL)",
+      "type": "human",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:33-50",
+        "build-conf/local.conf:351",
+        "SETUP.md:30-46"
+      ]
+    },
+    {
+      "name": "Applikationsingenieur (author of icn_setup.sql, customer)",
+      "type": "external",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:1-5",
+        "SETUP.md:32-39"
+      ]
+    }
+  ],
+  "trigger": {
+    "description": "System boot reaching multi-user.target; the unit starts after mysqld.service reports ready.",
+    "evidence": [
+      "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:3-7",
+      "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:16-17",
+      "recipes-httpd/myboard-lamp/files/myboard-db-setup:2-3"
+    ]
+  },
+  "preconditions": [
+    {
+      "text": "myboard-lamp is installed (pulls apache2, php-fpm, mariadb-server, mariadb-client, mariadb-setupdb, phpmyadmin) and myboard-db-setup.service is enabled.",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:65",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:30-31",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:97-98"
+      ]
+    },
+    {
+      "text": "mysqld.service is running (hard dependency Requires=); root can log in without password via unix socket.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:6-7",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:13-14",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:2-3"
+      ]
+    },
+    {
+      "text": "db-setup.sql is in /usr/share/myboard-lamp; icn_setup.sql is there only if ICN_SETUP_SQL pointed to an existing file at build time (otherwise build warning).",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:64-72",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:18-20"
+      ]
+    }
+  ],
+  "main_flow": [
+    {
+      "step": 1,
+      "actor": "myboard-db-setup.service",
+      "action": "Run /usr/libexec/myboard-db-setup (sh, set -e) as root.",
+      "system_response": "Paths default to /usr/bin/mariadb, /usr/share/myboard-lamp, /var/lib/myboard-lamp (overridable via environment for tests).",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:10-14",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:15-21"
+      ]
+    },
+    {
+      "step": 2,
+      "actor": "myboard-db-setup",
+      "action": "CREATE DATABASE IF NOT EXISTS icn (utf8mb4, utf8mb4_unicode_ci).",
+      "system_response": "Database icn exists.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:23"
+      ]
+    },
+    {
+      "step": 3,
+      "actor": "myboard-db-setup",
+      "action": "If icn_setup.sql exists, compute its SHA-256 and compare with /var/lib/myboard-lamp/icn_setup.sha256.",
+      "system_response": "Unchanged: logs 'icn_setup.sql unveraendert - Tabellen des Applikationsingenieurs bleiben' and keeps tables and runtime data.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:24-26",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:38-40"
+      ]
+    },
+    {
+      "step": 4,
+      "actor": "myboard-db-setup",
+      "action": "Apply db-setup.sql with the mariadb client.",
+      "system_response": "Logs 'db-setup.sql eingespielt'; exit code = 0 unless the icn_setup.sql import failed.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:44-46"
+      ]
+    },
+    {
+      "step": 5,
+      "actor": "db-setup.sql",
+      "action": "Remove anonymous users and the test database (like mariadb-secure-installation); FLUSH PRIVILEGES.",
+      "system_response": "No anonymous ''@'localhost' that would shadow admin@'%'.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:7-15"
+      ]
+    },
+    {
+      "step": 6,
+      "actor": "db-setup.sql",
+      "action": "Migrate legacy tables myboard.werte/dds_meldungen/dds_stand/tasten to icn (RENAME TABLE IF EXISTS), drop database myboard and its grants.",
+      "system_response": "Data from the pre-2026-10 database myboard is moved to icn once.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:21-31"
+      ]
+    },
+    {
+      "step": 7,
+      "actor": "db-setup.sql",
+      "action": "CREATE TABLE IF NOT EXISTS icn.werte, icn.dds_meldungen, icn.dds_stand, icn.tasten (InnoDB); DROP TABLE IF EXISTS icn.mvb_prozessdaten.",
+      "system_response": "Own tables exist; existing data preserved.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:33-104"
+      ]
+    },
+    {
+      "step": 8,
+      "actor": "db-setup.sql",
+      "action": "Create service users via unix_socket with minimal grants: streamd (SELECT/INSERT/DELETE on icn.werte), nobody (SELECT on icn.*), tasten (SELECT/INSERT/UPDATE/DELETE on icn.tasten).",
+      "system_response": "Local services log in without password if the Linux user name equals the DB user.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:106-117"
+      ]
+    },
+    {
+      "step": 9,
+      "actor": "db-setup.sql",
+      "action": "Create/ALTER application user icn@localhost and icn@127.0.0.1 with a fixed password (<redacted, see recipes-httpd/myboard-lamp/files/db-setup.sql:122-125>) and ALL PRIVILEGES on icn.*; set root@localhost to unix_socket OR mysql_native_password with a fixed password (<redacted, see recipes-httpd/myboard-lamp/files/db-setup.sql:132-133>).",
+      "system_response": "icn and root passwords are (re)set to the shipped values on every boot.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:119-133"
+      ]
+    },
+    {
+      "step": 10,
+      "actor": "db-setup.sql",
+      "action": "CREATE USER IF NOT EXISTS admin@'%' with a default password (<redacted, see recipes-httpd/myboard-lamp/files/db-setup.sql:138>) and GRANT ALL PRIVILEGES ON *.* WITH GRANT OPTION.",
+      "system_response": "Network administration user exists; a changed admin password is kept (only created if missing).",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:135-139"
+      ]
+    },
+    {
+      "step": 11,
+      "actor": "systemd",
+      "action": "Unit stays active (RemainAfterExit); ordered before streamd.service and php-fpm.service.",
+      "system_response": "Dependent services (streamd, myboard-tasten, icn-app-kiosk) start after it.",
+      "components": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:8-12",
+        "recipes-httpd/streamd/files/streamd.service:11-12",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:5",
+        "recipes-httpd/icn-app/files/icn-app-kiosk.service:3"
+      ]
+    }
+  ],
+  "alternative_flows": [
+    {
+      "id": "A1",
+      "condition": "icn_setup.sql is new or changed (checksum differs or no checksum stored, e.g. first boot).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-db-setup",
+          "action": "Extract table names from lines 'CREATE TABLE [IF NOT EXISTS] `name`' and DROP TABLE IF EXISTS those tables.",
+          "system_response": "Customer tables defined in the file are deleted including runtime data.",
+          "components": [
+            "recipes-httpd/myboard-lamp/files/myboard-db-setup"
+          ],
+          "evidence": [
+            "recipes-httpd/myboard-lamp/files/myboard-db-setup:27-29",
+            "recipes-httpd/myboard-lamp/files/myboard-db-setup:5-9"
+          ]
+        },
+        {
+          "step": 2,
+          "actor": "myboard-db-setup",
+          "action": "Import icn_setup.sql into icn; on success store the new checksum.",
+          "system_response": "Logs 'icn_setup.sql in neuer Fassung eingespielt: <tables>'.",
+          "components": [
+            "recipes-httpd/myboard-lamp/files/myboard-db-setup"
+          ],
+          "evidence": [
+            "recipes-httpd/myboard-lamp/files/myboard-db-setup:29-33"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:24-37"
+      ]
+    },
+    {
+      "id": "A2",
+      "condition": "No icn_setup.sql in the image.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "myboard-db-setup",
+          "action": "Skip customer import; log 'icn_setup.sql fehlt im Image - Datenbank icn nur mit den eigenen Tabellen'.",
+          "system_response": "Database icn contains only the own tables.",
+          "components": [
+            "recipes-httpd/myboard-lamp/files/myboard-db-setup"
+          ],
+          "evidence": [
+            "recipes-httpd/myboard-lamp/files/myboard-db-setup:41-43",
+            "recipes-httpd/myboard-lamp/myboard-lamp.bb:37-38"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:41-43"
+      ]
+    }
+  ],
+  "error_flows": [
+    {
+      "id": "E1",
+      "condition": "DROP or import of icn_setup.sql fails.",
+      "handling": "Logs 'Einspielen fehlgeschlagen - neuer Versuch beim naechsten Start'; checksum not stored; db-setup.sql still applied; script exits 1 (unit failed). Tables dropped before a failed import stay dropped/partial until the next successful boot.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:10-11",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:29-37",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:44-46"
+      ]
+    },
+    {
+      "id": "E2",
+      "condition": "CREATE DATABASE or db-setup.sql fails (e.g. SQL error).",
+      "handling": "set -e aborts the script with non-zero exit; the mariadb client is invoked without --force, so statements after the failing one are not executed (users/grants may be missing). Unit is failed; no retry until next boot.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:16",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:23",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:44",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:11-12"
+      ]
+    },
+    {
+      "id": "E3",
+      "condition": "mysqld.service fails to start.",
+      "handling": "Requires= makes myboard-db-setup fail as a dependency; streamd and myboard-tasten still start (Wants/After only) and buffer until the DB is reachable.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup.service:6-7",
+        "recipes-httpd/streamd/files/streamd.service:8-12",
+        "recipes-extended/myboard-tasten/files/myboard-tasten.service:4-5"
+      ]
+    },
+    {
+      "id": "E4",
+      "condition": "ICN_SETUP_SQL unset or file missing at build time.",
+      "handling": "bitbake warning; image built without customer tables.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:66-72",
+        "SETUP.md:48-50"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "text": "Database icn exists with customer tables (if icn_setup.sql shipped and imported) and own tables werte, dds_meldungen, dds_stand, tasten; legacy database myboard and table mvb_prozessdaten are gone.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:18-104",
+        "README.md:27-33"
+      ]
+    },
+    {
+      "text": "DB users streamd, nobody, tasten (unix_socket), icn (password, localhost/127.0.0.1), root (unix_socket or password) and admin@'%' exist with their grants.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:106-139"
+      ]
+    },
+    {
+      "text": "/var/lib/myboard-lamp/icn_setup.sha256 holds the checksum of the last successfully imported icn_setup.sql.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:31-32"
+      ]
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "Provisioning is idempotent and runs on every boot; own tables use IF NOT EXISTS so existing data is preserved.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:1-5",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:12-13"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "The customer's icn_setup.sql is imported only when its content changed (SHA-256); on change, all tables it defines are dropped and recreated, discarding runtime data in them.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:5-11",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:24-33"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "Local service users authenticate only via unix_socket (Linux user name = DB user name) and get least-privilege grants; network login with them is impossible.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:106-117",
+        "README.md:38-39"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "Passwords of icn and root are reset to the shipped values at every boot; admin is only created if missing, so its password can be changed after commissioning (documented requirement: change after commissioning).",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:122-125",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:128-133",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:135-138",
+        "README.md:35-38"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "Anonymous users and the test database are removed at every boot.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:7-15"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "All data of the layer lives in database icn (legacy database myboard migrated and dropped).",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:21-31",
+        "README.md:27-33"
+      ]
+    },
+    {
+      "id": "BR-007",
+      "rule": "A changed icn_setup.sql triggers a rebuild of myboard-lamp (file checksum in do_install).",
+      "source": "config",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:43-50"
+      ]
+    }
+  ],
+  "data": [
+    {
+      "name": "MariaDB database icn",
+      "store_or_interface": "DS-001",
+      "access": "read-write",
+      "fields": [
+        "schema",
+        "users",
+        "grants"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:23",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:18-19"
+      ]
+    },
+    {
+      "name": "Customer tables from icn_setup.sql (icn_datafields, display_id_selected, tb_menu, icn_dp_colors, ...)",
+      "store_or_interface": "DS-002",
+      "access": "write",
+      "fields": [],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:27-30",
+        "README.md:28-31"
+      ]
+    },
+    {
+      "name": "icn.werte",
+      "store_or_interface": "DS-006",
+      "access": "write",
+      "fields": [
+        "id",
+        "zeit",
+        "wert"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:34-39"
+      ]
+    },
+    {
+      "name": "icn.dds_meldungen",
+      "store_or_interface": "DS-004",
+      "access": "write",
+      "fields": [
+        "ereignisnr",
+        "pos",
+        "seite",
+        "uic",
+        "prio",
+        "zaehler",
+        "kommt",
+        "geht",
+        "status",
+        "knoten",
+        "knoten2",
+        "meldung",
+        "meldnr",
+        "stoer",
+        "ref7",
+        "ref8",
+        "nr",
+        "roh",
+        "cache_index",
+        "abgerufen"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:46-68"
+      ]
+    },
+    {
+      "name": "icn.dds_stand",
+      "store_or_interface": "DS-005",
+      "access": "write",
+      "fields": [
+        "id",
+        "cache_index",
+        "geaendert",
+        "aktualisiert",
+        "vollstaendig"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:71-77"
+      ]
+    },
+    {
+      "name": "icn.tasten",
+      "store_or_interface": "DS-007",
+      "access": "write",
+      "fields": [
+        "id",
+        "gedrueckt",
+        "losgelassen",
+        "dauer_ms",
+        "taste",
+        "position",
+        "zeichen",
+        "hid",
+        "keycode",
+        "kernel_name",
+        "geraet"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:91-104"
+      ]
+    },
+    {
+      "name": "/var/lib/myboard-lamp/icn_setup.sha256",
+      "store_or_interface": "DS-014",
+      "access": "read-write",
+      "fields": [
+        "sha256"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:19",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:26",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:31-32"
+      ]
+    },
+    {
+      "name": "Build-time private input icn_setup.sql",
+      "store_or_interface": "IF-020",
+      "access": "read",
+      "fields": [],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:41",
+        "build-conf/local.conf:351"
+      ]
+    }
+  ],
+  "interfaces_used": [
+    "IF-011",
+    "IF-020"
+  ],
+  "modules": [
+    "MOD-016"
+  ],
+  "related_ufs": [],
+  "non_functional": [
+    {
+      "aspect": "Security",
+      "observation": "Fixed passwords for root, icn and admin are shipped in db-setup.sql and README; root and icn passwords cannot be changed persistently (reset each boot); admin@'%' has ALL PRIVILEGES WITH GRANT OPTION and MariaDB listens on 0.0.0.0:3306 (see UC-021, GAP-009).",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:119-139",
+        "README.md:33-38",
+        "recipes-httpd/myboard-lamp/files/myboard.cnf:20-22"
+      ]
+    },
+    {
+      "aspect": "Data integrity",
+      "observation": "Own tables are InnoDB with flush per commit; customer table data is reset whenever a new icn_setup.sql version is shipped.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard.cnf:28-34",
+        "recipes-httpd/myboard-lamp/files/myboard-db-setup:5-9"
+      ]
+    },
+    {
+      "aspect": "Schema evolution",
+      "observation": "Own tables are only created if missing; there is no migration for changed columns of existing tables except the one-time myboard->icn move.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:34",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:46",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:71",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:91",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:21-31"
+      ]
+    },
+    {
+      "aspect": "Boot ordering",
+      "observation": "idu2-mvb.service (writes DDS tables as root) has no ordering on mysqld/myboard-db-setup; its DDS writer retries SQL errors 12 times (about 1 min) to cover the first start.",
+      "evidence": [
+        "recipes-extended/idu2-mvb/files/idu2-mvb.service:1-12",
+        "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py:510-512"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "icn_setup.sql",
+      "definition": "phpMyAdmin export of the customer's database icn (tables of the Applikationsingenieur: signals, menu, colours); kept out of the repository under ~/Embedded/private/ and baked into the image.",
+      "evidence": [
+        "SETUP.md:24-25",
+        "SETUP.md:32-39",
+        "recipes-httpd/myboard-lamp/myboard-lamp.bb:33-41"
+      ]
+    },
+    {
+      "term": "Applikationsingenieur",
+      "definition": "Customer-side application engineer owning the icn tables and the /icn/ PHP application.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:2-4",
+        "README.md:13-17"
+      ]
+    },
+    {
+      "term": "Inbetriebnahme",
+      "definition": "Commissioning of the device; after it the admin password must be changed.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:136-137",
+        "README.md:35-36"
+      ]
+    },
+    {
+      "term": "unix_socket (Anmeldung)",
+      "definition": "MariaDB authentication where the connecting Linux user name must equal the DB user name; used for streamd, tasten, nobody and root.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:106-108",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:128-131"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UC020-01",
+      "severity": "critical",
+      "issue": "MISSING",
+      "field": "non_functional.Security / business_rules.BR-004",
+      "question": "What is the intended credential policy for field devices? Root and icn passwords are reset to shipped defaults on every boot and admin@'%' has a default password with full privileges.",
+      "context": "db-setup.sql:119-139; README documents the defaults publicly (README.md:33-38); GAP-009.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep defaults (lab use only)",
+          "consequence": "Anyone knowing the public defaults has full DB access over the network."
+        },
+        {
+          "id": "B",
+          "text": "Per-device secrets generated at first boot (stored outside the image)",
+          "consequence": "Customer app and admins need a secret distribution process."
+        },
+        {
+          "id": "C",
+          "text": "Build-time secrets from private config (like ICN_SETUP_SQL)",
+          "consequence": "Same secret on all devices of a build, but not in the public repo."
+        }
+      ],
+      "recommendation": "C",
+      "recommendation_reason": "Matches the existing private-input pattern (IF-020) with low effort; B is stronger if the customer requires per-device secrets."
+    },
+    {
+      "id": "Q-UC020-02",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "business_rules.BR-002",
+      "question": "Is it acceptable that a new icn_setup.sql version drops all customer tables it defines, including runtime values (e.g. icn_datafields.Value, display_id_selected), on the next boot after an update?",
+      "context": "myboard-db-setup:5-9, 27-30. Role selection (display_id_selected) and source values set by the application would revert to export contents.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Accept (export is the master data)",
+          "consequence": "Settings changed at runtime are lost after an update with a new export."
+        },
+        {
+          "id": "B",
+          "text": "Preserve selected runtime tables/columns",
+          "consequence": "Migration logic per table needed."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Documented intended behaviour; confirm with Applikationsingenieur which tables hold persistent settings."
+    },
+    {
+      "id": "Q-UC020-03",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "error_flows.E1",
+      "question": "How should a failed or partial icn_setup.sql import be detected and handled operationally (tables already dropped, unit failed, retried only at next boot)?",
+      "context": "myboard-db-setup:29-37 drops tables before import; no alerting besides the journal and the failed unit state.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Journal/failed unit is sufficient",
+          "consequence": "Customer app may run on missing tables until next boot."
+        },
+        {
+          "id": "B",
+          "text": "Import into a transaction/temporary schema and swap",
+          "consequence": "Atomic update; more complex script."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Avoids a window with missing customer tables; needs effort estimation."
+    },
+    {
+      "id": "Q-UC020-04",
+      "severity": "informational",
+      "issue": "MISSING",
+      "field": "preconditions",
+      "question": "Is the one-time migration from database myboard (before 2026-10) still needed in current images?",
+      "context": "db-setup.sql:21-31 runs on every boot; RENAME fails if both source and target exist, which would abort db-setup.sql (no --force).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep for devices still on old images",
+          "consequence": "Small risk remains."
+        },
+        {
+          "id": "B",
+          "text": "Remove migration block",
+          "consequence": "Old devices must be reinstalled."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "No evidence that all devices are migrated."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-httpd/myboard-lamp/files/myboard-db-setup",
+      "recipes-httpd/myboard-lamp/files/myboard-db-setup.service",
+      "recipes-httpd/myboard-lamp/files/db-setup.sql",
+      "recipes-httpd/myboard-lamp/files/myboard.cnf",
+      "recipes-httpd/myboard-lamp/myboard-lamp.bb",
+      "recipes-httpd/streamd/files/streamd.service",
+      "recipes-extended/myboard-tasten/files/myboard-tasten.service",
+      "recipes-httpd/icn-app/files/icn-app-kiosk.service",
+      "recipes-extended/idu2-mvb/files/idu2-mvb.service",
+      "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py",
+      "SETUP.md",
+      "README.md",
+      "build-conf/local.conf",
+      "recipes-extended/images/myboard-image.bb"
+    ],
+    "statements_total": 54,
+    "statements_with_evidence": 54
+  }
+}

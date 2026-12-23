@@ -1,0 +1,648 @@
+{
+  "schema_version": "1.0",
+  "id": "UF-013",
+  "title": "CAN matrix signal decoding (bit offset/width/sign/factor/offset) and DIKO XML extraction",
+  "status": "draft",
+  "module": "MOD-013 / MOD-014",
+  "summary": "Two cooperating utilities: (1) the offline converter diko_to_tsv.py extracts <CanSignal> elements from the customer's DIKO XML CAN matrix with regular expressions and writes a 9-column tab-separated signal table (can_matrix.tsv); (2) the runtime class CanMatrix in myboard-webgui-api loads that table, and for each received CAN frame extracts every configured signal (LSB0 little-endian bit addressing, 1..32 bit, optional two's complement), applies the linear scaling value = raw*factor + offset and formats the value text (bool '0'/'1', integer without decimals, otherwise two decimals). The shipped table contains 4824 signals for 273 CAN IDs.",
+  "symbols": [
+    {
+      "name": "CanMatrix",
+      "kind": "class",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:93",
+      "signature": "class CanMatrix: by_id: dict[int, list[dict]], count: int"
+    },
+    {
+      "name": "CanMatrix.laden",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:98",
+      "signature": "def laden(self, pfad) -> bool"
+    },
+    {
+      "name": "CanMatrix.decode",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:127",
+      "signature": "def decode(self, can_id, data) -> list[tuple[name, label, unit, wert_text]]"
+    },
+    {
+      "name": "qround64",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:147",
+      "signature": "def qround64(v) -> int"
+    },
+    {
+      "name": "wert_text",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:152",
+      "signature": "def wert_text(value, raw, is_bool) -> str"
+    },
+    {
+      "name": "CanStand.frame",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:283",
+      "signature": "def frame(self, cid, data) -> None"
+    },
+    {
+      "name": "diko_to_tsv.main",
+      "kind": "script",
+      "location": "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:48",
+      "signature": "python3 diko_to_tsv.py <DB_File.xml> <can_matrix.tsv> -> exit 0 | 2"
+    },
+    {
+      "name": "diko_to_tsv.parse_attrs",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:32",
+      "signature": "def parse_attrs(blob) -> dict[str, str]"
+    },
+    {
+      "name": "diko_to_tsv.to_float",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:36",
+      "signature": "def to_float(s, default=0.0) -> float"
+    },
+    {
+      "name": "diko_to_tsv.clean",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:43",
+      "signature": "def clean(s) -> str"
+    }
+  ],
+  "inputs": [
+    {
+      "name": "DIKO XML file (argv[1])",
+      "type": "UTF-8 text file containing <CanSignal .../> elements with attributes COPID, SIGNAL_TYP, BitOffset, MinValueBus, MaxValueBus, MinValueUser, MaxValueUser, Name, Comment, Unit",
+      "constraints": "Read completely into memory, decode errors replaced; the file is not part of the repository (only referenced as DB_File.xml, 4.8 MB).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:6-17",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:52-54"
+      ]
+    },
+    {
+      "name": "COPID",
+      "type": "decimal integer string",
+      "constraints": "Must be present and parseable by int(); values <= 0 are skipped.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:60-72"
+      ]
+    },
+    {
+      "name": "SIGNAL_TYP",
+      "type": "string enum",
+      "constraints": "'0'->1 bit, '1'->8 bit, '2'->16 bit, '3'->32 bit; any other value skips the signal.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:15",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:26",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:61-64"
+      ]
+    },
+    {
+      "name": "BitOffset",
+      "type": "integer string",
+      "constraints": "Defaults to '0' if absent; parsed with int() without exception handling.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:73"
+      ]
+    },
+    {
+      "name": "Min/MaxValueBus, Min/MaxValueUser",
+      "type": "float strings",
+      "constraints": "Unparseable or missing values become 0.0.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:36-40",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:75-78"
+      ]
+    },
+    {
+      "name": "can_matrix.tsv path (--matrix)",
+      "type": "file path",
+      "constraints": "Default /usr/share/myboard-webgui/can_matrix.tsv; installed by the recipe from files/can_matrix.tsv.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:35",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:72-74",
+        "recipes-gui/myboard-webgui/myboard-webgui_1.0.bb:46"
+      ]
+    },
+    {
+      "name": "TSV row",
+      "type": "tab-separated text line: can_id bit_offset width signed factor offset unit name [comment]",
+      "constraints": "Lines starting with '#' or empty are ignored; at least 8 columns; column 0 must consist of digits; numeric columns must parse; width must be 1..32.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:90-91",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:105-122"
+      ]
+    },
+    {
+      "name": "can_id (decode)",
+      "type": "int",
+      "constraints": "11-bit or 29-bit identifier with ERR/EFF flags already removed by the CAN reader.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:344-348"
+      ]
+    },
+    {
+      "name": "data (decode)",
+      "type": "bytes, 0..8",
+      "constraints": "Payload sliced from the 16-byte struct can_frame as f[8:8+min(dlc,8)]; bits beyond len(data) contribute 0.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:341-348",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:133-137"
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "can_matrix.tsv",
+      "type": "UTF-8 TSV with LF line endings",
+      "description": "Header line '# can_id\\tbit_offset\\twidth_bits\\tsigned\\tfactor\\toffset\\tunit\\tname\\tcomment' followed by one row per signal sorted by (can_id, bit_offset); factor/offset printed with %.10g.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:19-20",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:94-102"
+      ]
+    },
+    {
+      "name": "converter statistics",
+      "type": "stderr text",
+      "description": "'signale: N  distinkte can-ids: M  uebersprungen: K'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:104-106"
+      ]
+    },
+    {
+      "name": "converter exit code",
+      "type": "int",
+      "description": "2 on wrong argument count (usage on stderr), 0 otherwise.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:49-51",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:107",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:110-111"
+      ]
+    },
+    {
+      "name": "CanMatrix.laden result",
+      "type": "bool",
+      "description": "True only if at least one signal was loaded; False if the file cannot be opened or contains no valid rows.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:100-103",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:125"
+      ]
+    },
+    {
+      "name": "CanMatrix.by_id / count",
+      "type": "dict[int, list[signal dict]] / int",
+      "description": "Signal dicts with keys off, width, signed, factor, offset, unit, name, comment, grouped by CAN ID; count = number of loaded signals.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:94-96",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:115-124"
+      ]
+    },
+    {
+      "name": "decode result",
+      "type": "list of (name, label, unit, wert_text)",
+      "description": "One tuple per signal of the CAN ID; label = comment if non-empty, else name; empty list if the ID is unknown.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:127-144"
+      ]
+    },
+    {
+      "name": "wert_text",
+      "type": "str",
+      "description": "'1'/'0' for 1-bit signals (from raw), integer text if the scaled value is within 1e-9 of an integer, otherwise '%.2f'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:152-157"
+      ]
+    },
+    {
+      "name": "Prozesswert table rows",
+      "type": "dict {k, id, label, tip, wert, einheit, grau, rev}",
+      "description": "For matrix signals CanStand creates/updates one row keyed by signal name with id '0x%X', grau=False and tip=name.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:274-291"
+      ]
+    }
+  ],
+  "side_effects": [
+    {
+      "description": "diko_to_tsv overwrites the output TSV file.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:97"
+      ]
+    },
+    {
+      "description": "CanMatrix.laden resets by_id and count before loading (a failed reload empties the matrix).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:99-103"
+      ]
+    },
+    {
+      "description": "CanStand.frame increments rev/frames, updates rows and every 25 frames rewrites the status text with frame/signal counts, then notifies waiting SSE clients; all under a threading.Condition.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:262",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:283-304"
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "Python standard library re, sys (converter)",
+      "kind": "external",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:22-23"
+      ]
+    },
+    {
+      "name": "Python standard library threading, struct, socket (runtime)",
+      "kind": "external",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:47-48",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:53"
+      ]
+    },
+    {
+      "name": "can_matrix.tsv data file",
+      "kind": "internal",
+      "evidence": [
+        "recipes-gui/myboard-webgui/myboard-webgui_1.0.bb:21",
+        "recipes-gui/myboard-webgui/myboard-webgui_1.0.bb:46"
+      ]
+    },
+    {
+      "name": "Linux SocketCAN interface can0 (frames to decode)",
+      "kind": "kernel",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:319-348"
+      ]
+    },
+    {
+      "name": "canopen_describe (fallback for IDs unknown to the matrix, UF-014)",
+      "kind": "internal",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:289-296"
+      ]
+    }
+  ],
+  "algorithm": [
+    {
+      "step": "1",
+      "description": "Converter: read the whole XML; iterate regex matches of '<CanSignal\\b([^>]*?)/?>' and parse attributes with '(\\w+)=\"([^\"]*)\"' (no XML parser, no entity unescaping).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:28-33",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:53-59"
+      ]
+    },
+    {
+      "step": "2",
+      "description": "Converter: skip signals without COPID, with unknown SIGNAL_TYP, non-integer COPID or COPID <= 0 (counted as 'uebersprungen').",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:60-72"
+      ]
+    },
+    {
+      "step": "3",
+      "description": "Converter: width from SIGNAL_TYP; factor = (maxUser-minUser)/(maxBus-minBus) and offset = minUser - minBus*factor if maxBus != minBus, otherwise factor 1, offset 0; signed = 1 iff MinValueBus < 0.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:73-85"
+      ]
+    },
+    {
+      "step": "4",
+      "description": "Converter: Name/Comment/Unit have tabs and CR/LF replaced by spaces and are stripped; the placeholder unit 'Unit' becomes empty.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:43-45",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:86-91"
+      ]
+    },
+    {
+      "step": "5",
+      "description": "Converter: sort rows by (can_id, bit_offset), write header and rows, print statistics.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:94-106"
+      ]
+    },
+    {
+      "step": "6",
+      "description": "Runtime load: main() calls CanMatrix.laden(o['matrix']); on False it logs that only CANopen/hex decoding is available and continues.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:592-594"
+      ]
+    },
+    {
+      "step": "7",
+      "description": "Runtime decode: for each signal of the CAN ID collect width bits starting at bit 'off', where bit b is taken from byte b>>3 at position b&7 (LSB0, little-endian) and placed at raw bit i.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:90-91",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:131-137"
+      ]
+    },
+    {
+      "step": "8",
+      "description": "Runtime decode: if signed and the top bit is set, num = raw - 2^width (two's complement); value = num*factor + offset.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:138-141"
+      ]
+    },
+    {
+      "step": "9",
+      "description": "Runtime format: wert_text uses qround64 (round half away from zero, like Qt qRound64) to decide integer vs two-decimal output.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:147-157"
+      ]
+    },
+    {
+      "step": "10",
+      "description": "Runtime table: if decode returns signals, each becomes a row keyed by signal name; otherwise the frame is described by canopen_describe or shown as hex in a grey row keyed 'gen:<id>'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:288-296"
+      ]
+    },
+    {
+      "step": "11",
+      "description": "Runtime table: an existing row is only marked changed (rev updated) when its value text or label differs.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:280-281"
+      ]
+    }
+  ],
+  "error_handling": [
+    {
+      "condition": "Converter called with argument count != 2",
+      "behavior": "Usage message on stderr, return 2.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:49-51"
+      ]
+    },
+    {
+      "condition": "Converter: BitOffset attribute not an integer",
+      "behavior": "int() raises ValueError which is not caught; the converter aborts with a traceback.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:65-73"
+      ]
+    },
+    {
+      "condition": "Matrix file cannot be opened",
+      "behavior": "laden returns False; service continues with CANopen/hex only.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:100-103",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:593-594"
+      ]
+    },
+    {
+      "condition": "TSV row malformed (fewer than 8 columns, non-digit can_id, non-numeric field, width outside 1..32)",
+      "behavior": "Row silently skipped.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:112-122"
+      ]
+    },
+    {
+      "condition": "Non-UTF-8 bytes in TSV",
+      "behavior": "Decoded with errors='replace'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:108"
+      ]
+    },
+    {
+      "condition": "Frame shorter than the signal's bit range",
+      "behavior": "Missing bytes are ignored (treated as 0 bits) without marking the value as invalid.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:134-137"
+      ]
+    }
+  ],
+  "used_by": [
+    {
+      "uc_or_module": "UC-015 View live CAN process values on the web GUI (MOD-013 Prozesswert page via /api/can/strom and /api/can/stand)",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:505-509",
+        "recipes-gui/myboard-webgui/files/www/app.js:65-109",
+        "recipes-gui/myboard-webgui/files/www/index.html:58-69"
+      ]
+    },
+    {
+      "uc_or_module": "MOD-014 diko_to_tsv produces the table consumed by MOD-013",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:4-7",
+        "recipes-gui/myboard-webgui/README.md:99"
+      ]
+    }
+  ],
+  "tests": [],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "CAN signal bits are addressed LSB0 little-endian: bit 0 is the LSB of payload byte 0.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:90-91",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:14"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "Physical value = raw * factor + offset, with factor/offset derived linearly from the DIKO bus range [MinValueBus, MaxValueBus] to the user range [MinValueUser, MaxValueUser]; identity scaling if the bus range is degenerate.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:79-84",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:141"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "A signal is treated as signed (two's complement) exactly when its MinValueBus is negative.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:85",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:139-140"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "Display text: 1-bit signals show '0'/'1'; integral values show without decimals; all other values with exactly two decimals.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:152-157"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "Signal label shown is the DIKO Comment; if empty, the signal Name.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:142"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "Only DIKO signal types 0,1,2,3 (1/8/16/32 bit) with a positive COPID are taken into the matrix.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:26",
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:60-72"
+      ]
+    },
+    {
+      "id": "BR-007",
+      "rule": "CAN IDs present in the matrix are shown as decoded signals only; CANopen/hex description is used only for IDs unknown to the matrix.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:161",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:288-296"
+      ]
+    },
+    {
+      "id": "BR-008",
+      "rule": "Shipped matrix content: 4824 signals on 273 distinct CAN IDs (decimal 397..1407); widths 1 bit x4001, 8 bit x464, 16 bit x296, 32 bit x63; 29 signed; 66 with non-identity factor/offset; signal names are unique.",
+      "source": "config",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/can_matrix.tsv:1-4825",
+        "recipes-gui/myboard-webgui/README.md:97-98"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "DIKO",
+      "definition": "Source XML of the CAN matrix (DB_File.xml) containing <CanSignal> definitions; converted offline to can_matrix.tsv.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:2-17"
+      ]
+    },
+    {
+      "term": "CAN-Matrix / Signaltabelle",
+      "definition": "Table mapping CAN ID + bit range to named, scaled signals; file can_matrix.tsv.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:35",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:89-91"
+      ]
+    },
+    {
+      "term": "COPID",
+      "definition": "DIKO attribute holding the CAN ID (COB-ID) of the telegram carrying the signal.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:13"
+      ]
+    },
+    {
+      "term": "SIGNAL_TYP",
+      "definition": "DIKO attribute coding the signal width: 0=1 bit (bool), 1=8 bit, 2=16 bit (int16), 3=32 bit (uint32).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/tools/diko_to_tsv.py:15"
+      ]
+    },
+    {
+      "term": "Prozesswert",
+      "definition": "GUI page 2 'Prozesswerte (CAN live)' that displays decoded CAN signals.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/www/index.html:58-69"
+      ]
+    },
+    {
+      "term": "Telegramm",
+      "definition": "A received CAN frame (counted in the Prozesswert status line).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:297-303"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UF013-01",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "algorithm[0]",
+      "question": "Should XML entities (e.g. &quot;) in DIKO Comment/Name/Unit be unescaped by diko_to_tsv?",
+      "context": "The converter parses attributes with a regex and does not unescape entities; the shipped can_matrix.tsv contains 54 rows with literal '&quot;' (e.g. line 633) and app.js writes labels via textContent, so the operator sees '&quot;' literally.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Unescape entities (html.unescape) in clean()",
+          "consequence": "Labels display correctly; TSV must be regenerated from the DIKO XML (not in repo)."
+        },
+        {
+          "id": "B",
+          "text": "Keep as is",
+          "consequence": "54 labels keep showing literal entity text."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "The labels are human-readable texts; literal entities are a display defect evidenced at recipes-gui/myboard-webgui/files/can_matrix.tsv:633-635 and recipes-gui/myboard-webgui/files/www/app.js:90."
+    },
+    {
+      "id": "Q-UF013-02",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "business_rules[BR-003]",
+      "question": "Is 'signed iff MinValueBus < 0' the authoritative signedness rule of DIKO, given that the docstring states SIGNAL_TYP 2 = int16 and 3 = uint32?",
+      "context": "Signedness is derived only from MinValueBus (diko_to_tsv.py:85) while the type comment implies fixed signedness per SIGNAL_TYP (diko_to_tsv.py:15). In the shipped table only 29 of 4824 signals are signed.",
+      "options": [
+        {
+          "id": "A",
+          "text": "MinValueBus rule is correct",
+          "consequence": "No change."
+        },
+        {
+          "id": "B",
+          "text": "Signedness must come from SIGNAL_TYP or another DIKO attribute",
+          "consequence": "Converter and TSV need correction; values of affected 16-bit signals change."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "README states the output was verified identical to the former Qt app for all 273 IDs, but that verification is not reproducible in the repo; confirm with the DIKO specification owner."
+    },
+    {
+      "id": "Q-UF013-03",
+      "severity": "informational",
+      "issue": "MISSING",
+      "field": "tests",
+      "question": "Should the stated equivalence with the former Qt implementation (canmatrix.cpp, 'same output for all 273 IDs') be captured as an automated test?",
+      "context": "README:97-98 claims a comparison; no test file, fixture or candump log for myboard-webgui exists in the repository, and the Qt sources are not in the tree.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Add a unit test with golden frames/outputs for CanMatrix.decode and wert_text",
+          "consequence": "Regression protection for decoding rules."
+        },
+        {
+          "id": "B",
+          "text": "Leave untested",
+          "consequence": "Decoding behaviour can regress unnoticed."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Pure functions with deterministic output are cheap to test."
+    },
+    {
+      "id": "Q-UF013-04",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "error_handling[5]",
+      "question": "Should a signal whose bits lie beyond the received DLC be displayed as invalid instead of being decoded with zero bits?",
+      "context": "decode ignores missing bytes (myboard-webgui-api.py:134-137), producing a plausible but wrong value for short frames.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Mark as invalid/empty",
+          "consequence": "Operator sees that the value is not transmitted."
+        },
+        {
+          "id": "B",
+          "text": "Keep zero-fill (Qt-compatible per comment)",
+          "consequence": "Potentially misleading values."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Code explicitly mirrors the former Qt behaviour (myboard-webgui-api.py:21-23,128); change only if the business owner requires it."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-gui/myboard-webgui/files/myboard-webgui-api.py",
+      "recipes-gui/myboard-webgui/tools/diko_to_tsv.py",
+      "recipes-gui/myboard-webgui/files/can_matrix.tsv",
+      "recipes-gui/myboard-webgui/README.md",
+      "recipes-gui/myboard-webgui/myboard-webgui_1.0.bb",
+      "recipes-gui/myboard-webgui/files/www/app.js",
+      "recipes-gui/myboard-webgui/files/www/index.html"
+    ],
+    "statements_total": 68,
+    "statements_with_evidence": 68
+  }
+}

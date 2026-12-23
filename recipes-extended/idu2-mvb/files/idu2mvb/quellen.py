@@ -22,7 +22,8 @@ import struct
 import time
 
 from .journal import log
-from .signale import pd_kodieren, pd_wert, wert_aus_text, wert_aus_value
+from .signale import (MIT_ORDNUNG, endian_setzen, pd_kodieren, pd_wert,
+                      wert_aus_text, wert_aus_value)
 from .softkeys import BILD_WARTEN, SOFTKEY_BILD
 
 
@@ -207,6 +208,34 @@ class Quellen:
                 grund = None
         self.faellig[s["port"]] = 0.0
         return grund
+
+    def endian_umstellen(self, s, endian):
+        """Byte-Reihenfolge eines Signals umstellen ("little" oder None;
+        Dienst.endian_uebernehmen). Ist es ein gesendetes, dessen Bytes von
+        ihr abhaengen: Wert in der alten Reihenfolge lesen, in der neuen
+        kodieren und den Port gleich senden - der Wert bleibt derselbe.
+        Liefert einen Fehlertext oder None."""
+        if s.get("endian") == endian:
+            return None
+        # gesendet und nicht das Lebenszeichen (das kodiert der Dienst)
+        gesendet = (self.signale.get(s["name"]) is s
+                    and not (s["port"] == self.ls_port and s["byte"] < 2))
+        if not gesendet or s["datentyp"] not in MIT_ORDNUNG:
+            endian_setzen(s, endian)
+            return None
+        puffer = self.daten[s["port"]]
+        vorher = pd_wert(s, bytes(puffer))
+        endian_setzen(s, endian)
+        if vorher is None:                  # Port zu kurz
+            return None
+        neu = bytearray(puffer)
+        try:
+            pd_kodieren(s, vorher[0], neu)
+        except (ValueError, TypeError, OverflowError, struct.error) as e:
+            return "%s (%s): %s" % (s["name"], s["datentyp"], e)
+        puffer[:] = neu
+        self.faellig[s["port"]] = 0.0
+        return None
 
     def werte(self):
         out = []

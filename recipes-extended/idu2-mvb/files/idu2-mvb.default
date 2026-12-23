@@ -12,10 +12,14 @@
 #                      zu lesen ist (Vorgabe IDU2 = Geraet 240, Lebenszeichen
 #                      auf 491; IDU1 = Geraet 238, Lebenszeichen auf 481)
 #   --ohne-db-rolle    Rolle nur aus --rolle, Tabelle nicht beachten
+#   --rolle-datei PFAD zuletzt uebernommene Rolle, gilt beim naechsten
+#                      Start, bis MariaDB antwortet (Vorgabe
+#                      /var/lib/idu2-mvb/rolle)
 #   --zwei-leitungen   Zweileitungsbetrieb statt Leitung A allein
 #   --ohne-dsw-md      MD-Bit im DSW nicht setzen
 #   --ef0              Messages ueber EF0 statt EF1 anmelden
-#   --takt S           Lebenszeichen alle S Sekunden erhoehen (Vorgabe 1)
+#   --takt S           Lebenszeichen alle S Sekunden erhoehen, 0.1..10
+#                      (Vorgabe 1)
 #   --nur-lebenszeichen  nur den Port des Lebenszeichens senden (491 bzw.
 #                      481), nicht die weiteren Source-Ports der Rolle
 #                      (IDU2: 492, 498; IDU1: 488, 489)
@@ -27,6 +31,15 @@
 #                      "signal": NAME, "wert": W[, "dauer": S]}
 #   --werte-datei PFAD statt /etc/idu2-mvb/quellen.conf
 #   --socket PFAD      Steuersocket (Vorgabe /run/idu2-mvb.sock)
+#   --socket-gruppe NAME  Gruppe des Steuersockets (Vorgabe idu2-mvb):
+#                      verbinden duerfen sich nur root und ihre Mitglieder
+#                      (Socket 0660 root:idu2-mvb; fehlt die Gruppe: 0600,
+#                      nur root). Der Dienst muss selbst Mitglied sein
+#                      (SupplementaryGroups= im Unit). Einen Client, der
+#                      nicht als root laeuft, aufnehmen: in seinem Unit
+#                        [Service]
+#                        SupplementaryGroups=idu2-mvb
+#                      (README.md, Abschnitt "Steuerung ueber den Socket")
 #   --anzahl N         DDS-Meldungen je Seite, 1..255 (Vorgabe 16; das
 #                      Original-Display fragt 21 an, DIA1 liefert
 #                      hoechstens 25)
@@ -34,14 +47,20 @@
 #   --signale PFAD     Signalliste (Vorgabe /usr/share/idu2-mvb/mvb-signale.tsv)
 #   --ohne-db          nichts in MariaDB speichern (DDS und Prozessdaten)
 #   --db-socket PFAD   Socket von MariaDB (Vorgabe /var/lib/mysql/mysql.sock)
+#   --softkey-dauer S  Dauer eines Softkey-Pulses ({"befehl": "softkey"}),
+#                      0.1..10 (Vorgabe 1)
 #   --bild-wartezeit S nach einem Wechsel der Bildnummer (XScreenNum) so
-#                      lange warten, bevor der Softkey hinausgeht (Vorgabe
-#                      0.3; sicher waeren rund 1.5 - Port 498 hat 1024 ms
-#                      Zyklus). Beispiel: OPTIONEN="--bild-wartezeit 1.5"
-#   --md-takt MS       empfangene Message-Frames alle MS ms abholen (Vorgabe 64)
+#                      lange warten, bevor der Softkey hinausgeht, 0..5
+#                      (Vorgabe 0.3; sicher waeren rund 1.5 - Port 498 hat
+#                      1024 ms Zyklus). Beispiel: OPTIONEN="--bild-wartezeit 1.5"
+#   --md-takt MS       empfangene Message-Frames alle MS ms abholen, 1..1000
+#                      (Vorgabe 64)
 #   --md-takt-dds MS   ebenso waehrend einer DDS-Abfrage (Vorgabe 50)
 #   --db-takt MS       Source-Zeilen von icn.icn_datafields alle MS ms auf
-#                      Werte der Applikation pruefen (Vorgabe 20)
+#                      Werte der Applikation pruefen, 1..1000 (Vorgabe 20)
+#
+# Falsche Optionen (unbekannt, Wert fehlt, ausserhalb des Bereichs): der
+# Dienst endet gleich mit einer Meldung im Journal (Exit-Code 2).
 #
 # Beispiel: OPTIONEN="--rolle IDU1 --ohne-db-rolle"   (IDU1 fest)
 # Nach einer Aenderung: systemctl restart idu2-mvb

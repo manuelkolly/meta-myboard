@@ -271,6 +271,7 @@ class Dia1:
     def check_timeout(self):
         # Abgebrochen wird erst, wenn DIA1 eine Weile schweigt - viele
         # Meldungen brauchen viele DT-Frames und damit Zeit
+        self.verbindungen_pruefen()
         p = self.pending
         if p and time.time() - p["t_last"] > ABFRAGE_TIMEOUT:
             self.pending = None
@@ -279,6 +280,19 @@ class Dia1:
             log("DDS-Abfrage Ref %04X: %s" % (p["ref"], grund))
             return p["reply_to"], {"ok": False, "fehler": grund}
         return None, None
+
+    def verbindungen_pruefen(self):
+        """Verbindungen von DIA1, die seit ABFRAGE_TIMEOUT kein Frame mehr
+        bekamen (abgebrochene Uebertragung), verwerfen - samt Puffer; ohne
+        offene Verbindung holt die Hauptschleife wieder im langsamen Takt
+        ab. Je Verbindung eine Zeile im Journal."""
+        jetzt = time.time()
+        for key, c in list(self.conns.items()):
+            if jetzt - c["t"] > ABFRAGE_TIMEOUT:
+                del self.conns[key]
+                log("Verbindung mit DIA1 (Ref %04X, Netz %s) nach %d von %d "
+                    "Byte abgebrochen - verworfen"
+                    % (c["ref"], key.hex(" "), len(c["data"]), c["len"]))
 
     def handle(self, f):
         """Ein empfangenes Frame. Liefert (Client, Antwort) oder
@@ -296,9 +310,11 @@ class Dia1:
         if d["kind"] == "CR":
             self.tx(bytes((0x08,)) + back + bytes((side | 0x41,))
                     + struct.pack(">H", d["ref"]) + bytes((CC_CREDIT,)))
+            # t: letztes Frame dieser Verbindung (verbindungen_pruefen)
             self.conns[key] = {"ref": d["ref"], "len": d["len"],
                                "data": bytearray(d["data"]),
-                               "call": d["caller"], "net": d["net"]}
+                               "call": d["caller"], "net": d["net"],
+                               "t": time.time()}
             return self.check_done(key)
         if d["kind"] == "DT":
             self.tx(bytes((0x05,)) + back
@@ -307,6 +323,7 @@ class Dia1:
             if c is None:
                 return None, None
             c["data"] += d["data"]
+            c["t"] = time.time()
             return self.check_done(key)
         if d["kind"] == "CC":
             p = self.pending
@@ -365,7 +382,7 @@ class Dia1:
     def auswerten(self, p, meld, erg):
         """Seite einordnen und zwischenspeichern."""
         seite = p["seite"]
-        gezeigt ={m["ereignisnr"] for e in self.seiten.values()
+        gezeigt = {m["ereignisnr"] for e in self.seiten.values()
                    for m in e["meldungen"]}
         neu = [m for m in meld if m["ereignisnr"] not in gezeigt]
         if meld and not neu:

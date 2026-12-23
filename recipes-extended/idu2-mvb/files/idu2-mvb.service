@@ -12,3 +12,46 @@ EnvironmentFile=-/etc/default/idu2-mvb
 ExecStart=/usr/bin/python3 /usr/bin/idu2-mvb.py $OPTIONEN
 Restart=on-failure
 RestartSec=5
+
+# Haertung: der Dienst laeuft als root, darf aber nur, was er braucht
+NoNewPrivileges=yes
+# Dateisystem nur lesbar, ausser den Pfaden unten. Eigene --socket oder
+# --rolle-datei ausserhalb von /run bzw. /var/lib/idu2-mvb brauchen ein
+# Drop-in mit ReadWritePaths= (README.md, Abschnitt Dienst)
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# /var/lib/idu2-mvb: Rollendatei (--rolle-datei)
+StateDirectory=idu2-mvb
+# Steuersocket /run/idu2-mvb.sock: wird bei jedem Start neu angelegt
+ReadWritePaths=/run
+# ... mit 0660 root:idu2-mvb (Gruppe vom Rezept). Die Gruppe einer eigenen
+# Datei setzen darf ein Prozess ohne CAP_CHOWN nur, wenn er selbst
+# Mitglied ist - so bleibt CAP_CHOWN (beliebige Dateien verschenken)
+# draussen. Fehlt die Gruppe, startet das Unit nicht.
+SupplementaryGroups=idu2-mvb
+# Geraete: nur der MVB-Controller. pixy-mvblli oeffnet bei open() und
+# close() von /dev/mvblli0 selbst /dev/mvb0 (filp_open) - im Kontext
+# dieses Prozesses, also gilt auch dafuer diese Liste
+DevicePolicy=closed
+DeviceAllow=/dev/mvblli0 rw
+DeviceAllow=/dev/mvb0 r
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# MariaDB und Steuerung nur ueber Unix-Sockets
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# CAP_DAC_OVERRIDE: fuer den Socket von MariaDB in /var/lib/mysql
+# (Eigentuemer mysql), falls Verzeichnis oder Socket nicht fuer alle
+# offen sind; sonst hat root hier keine Sonderrechte
+CapabilityBoundingSet=CAP_DAC_OVERRIDE

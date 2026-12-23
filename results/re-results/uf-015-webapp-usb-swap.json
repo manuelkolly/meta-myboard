@@ -1,0 +1,530 @@
+{
+  "schema_version": "1.0",
+  "id": "UF-015",
+  "title": "Atomic web-app swap from USB tar.gz (USB block device detection, safe extraction, www/www.alt rotation)",
+  "status": "draft",
+  "module": "MOD-013",
+  "summary": "Three functions in myboard-webgui-api implement the 'Update App' feature: usb_geraet() finds the first SCSI disk (/sys/block/sd*) whose sysfs path goes through USB; update_einspielen() serialises updates with a non-blocking lock, mounts partition 1 (or the whole disk) at /mnt/usb-update, picks the alphabetically first *.tar.gz in the stick root and always syncs and unmounts afterwards; webapp_tauschen() extracts the archive with the tarfile 'data' filter into a temporary directory next to the live web root, locates the shortest path ending in www/index.html, and rotates directories by rename (www.neu -> www, previous www -> www.alt). Result objects {ok, meldung|fehler} are returned to POST /api/update. No authenticity check of the archive is performed.",
+  "symbols": [
+    {
+      "name": "usb_geraet",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:410",
+      "signature": "def usb_geraet() -> str  # '/dev/sdX' or ''"
+    },
+    {
+      "name": "UPDATE_LOCK",
+      "kind": "macro",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:419",
+      "signature": "UPDATE_LOCK = threading.Lock()"
+    },
+    {
+      "name": "UPDATE_MNT",
+      "kind": "macro",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:64",
+      "signature": "UPDATE_MNT = \"/mnt/usb-update\""
+    },
+    {
+      "name": "update_einspielen",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:422",
+      "signature": "def update_einspielen(www: str) -> dict"
+    },
+    {
+      "name": "webapp_tauschen",
+      "kind": "function",
+      "location": "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:449",
+      "signature": "def webapp_tauschen(archiv: str, www: str) -> dict"
+    }
+  ],
+  "inputs": [
+    {
+      "name": "www",
+      "type": "directory path",
+      "constraints": "Option --www, default /usr/share/myboard-webgui/www (also the Apache Alias target of /gui/).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:36-37",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:72-74",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-apache.conf:7-8",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:542-543"
+      ]
+    },
+    {
+      "name": "USB mass-storage device",
+      "type": "block device /dev/sd*",
+      "constraints": "Detected via /sys/block/sd* whose realpath contains '/usb'; CFast is on SATA and therefore excluded.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:410-416"
+      ]
+    },
+    {
+      "name": "Update archive",
+      "type": "gzip-compressed tar (*.tar.gz) in the root directory of the stick",
+      "constraints": "Must contain a path ending in www/index.html; if several *.tar.gz exist the alphabetically first is used.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:26-28",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:437-440",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:456-460",
+        "recipes-gui/myboard-webgui/README.md:55-65"
+      ]
+    },
+    {
+      "name": "HTTP trigger",
+      "type": "POST /api/update with any JSON object body",
+      "constraints": "Body must be a JSON object (the GUI sends '{}'); otherwise 400.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:523-527",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:542-543",
+        "recipes-gui/myboard-webgui/files/www/app.js:289-291"
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "usb_geraet result",
+      "type": "str",
+      "description": "'/dev/<name>' of the first matching sd* (sorted) or '' if none; GET /api/usb returns {\"stick\": bool(result)}.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:413-416",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:510-511"
+      ]
+    },
+    {
+      "name": "Success result",
+      "type": "JSON {ok: true, meldung}",
+      "description": "meldung 'Update erfolgreich — Seite wird neu geladen …'; the GUI reloads the page after 1.5 s.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:470-471",
+        "recipes-gui/myboard-webgui/files/www/app.js:296-298"
+      ]
+    },
+    {
+      "name": "Failure result",
+      "type": "JSON {ok: false, fehler}",
+      "description": "German error text (see error_handling); the GUI shows 'Update fehlgeschlagen: <fehler>' and resumes USB polling.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:424-439",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:460",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:472-473",
+        "recipes-gui/myboard-webgui/files/www/app.js:299-302"
+      ]
+    },
+    {
+      "name": "Resulting directories",
+      "type": "filesystem",
+      "description": "<basis>/www = new web app, <basis>/www.alt = previous web app (previous www.alt deleted).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:461-468"
+      ]
+    }
+  ],
+  "side_effects": [
+    {
+      "description": "Creates /mnt/usb-update if missing, unmounts anything mounted there, mounts the stick partition there and unmounts it again after os.sync().",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:430-435",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:441-443"
+      ]
+    },
+    {
+      "description": "Creates a temporary directory 'update-*' next to the web root and removes it in all cases.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:451-452",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:474-475"
+      ]
+    },
+    {
+      "description": "Deletes existing www.neu and www.alt directories, renames www to www.alt and the extracted www to www (replaces the served web application).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:461-468"
+      ]
+    },
+    {
+      "description": "Logs 'Update: Web-App aus <archive> eingespielt' to stdout (journal).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:469",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.service:12-13"
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "sysfs /sys/block",
+      "kind": "kernel",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:413-414"
+      ]
+    },
+    {
+      "name": "mount / umount commands (subprocess)",
+      "kind": "external",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:431-433",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:443"
+      ]
+    },
+    {
+      "name": "Python tarfile with extraction filter 'data', tempfile, shutil, glob",
+      "kind": "external",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:42",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:46",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:51-52",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:454-455",
+        "recipes-gui/myboard-webgui/myboard-webgui_1.0.bb:74-77"
+      ]
+    },
+    {
+      "name": "root privileges of myboard-webgui-api.service (mount, write under /usr/share)",
+      "kind": "external",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.service:8-9",
+        "recipes-gui/myboard-webgui/README.md:17-18"
+      ]
+    },
+    {
+      "name": "Apache reverse proxy /api/ -> 127.0.0.1:8081",
+      "kind": "external",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-apache.conf:16-17"
+      ]
+    }
+  ],
+  "algorithm": [
+    {
+      "step": "1",
+      "description": "Acquire UPDATE_LOCK non-blocking; if held, return 'Update läuft bereits'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:423-424"
+      ]
+    },
+    {
+      "step": "2",
+      "description": "dev = usb_geraet(): iterate sorted /sys/block/sd*, return '/dev/'+basename for the first whose realpath contains '/usb'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:413-416",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:426-428"
+      ]
+    },
+    {
+      "step": "3",
+      "description": "part = dev+'1' if that node exists, else dev; mkdir -p /mnt/usb-update; umount it (result ignored); mount part there (filesystem type auto-detected by mount, no options).",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:429-435"
+      ]
+    },
+    {
+      "step": "4",
+      "description": "Select sorted(glob('/mnt/usb-update/*.tar.gz'))[0] and call webapp_tauschen(archive, www); in a finally block call os.sync() and umount.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:436-444"
+      ]
+    },
+    {
+      "step": "5",
+      "description": "webapp_tauschen: basis = parent dir of www; tmp = mkdtemp(prefix='update-', dir=basis) so that later renames stay on the same filesystem.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:451-452"
+      ]
+    },
+    {
+      "step": "6",
+      "description": "Extract the archive with tarfile.open(archiv, 'r:gz').extractall(tmp, filter='data').",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:454-455"
+      ]
+    },
+    {
+      "step": "7",
+      "description": "Find all paths matching tmp/**/www/index.html (recursive), sort by path length, take the shortest; abort if none.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:456-460"
+      ]
+    },
+    {
+      "step": "8",
+      "description": "Remove basis/www.neu, rename the found www directory to www.neu; remove basis/www.alt; if www exists rename it to www.alt; rename www.neu to www.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:461-468"
+      ]
+    },
+    {
+      "step": "9",
+      "description": "Log and return success; always remove tmp.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:469-475"
+      ]
+    },
+    {
+      "step": "10",
+      "description": "Release UPDATE_LOCK in the outer finally.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:445-446"
+      ]
+    }
+  ],
+  "error_handling": [
+    {
+      "condition": "Update already running in this process",
+      "behavior": "{ok:false, fehler:'Update läuft bereits'}.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:423-424"
+      ]
+    },
+    {
+      "condition": "No USB block device",
+      "behavior": "{ok:false, fehler:'kein USB-Gerät gefunden'}.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:427-428"
+      ]
+    },
+    {
+      "condition": "mount returns non-zero",
+      "behavior": "{ok:false, fehler:'mount: '+stderr or 'Fehler'}; lock released.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:432-435"
+      ]
+    },
+    {
+      "condition": "No *.tar.gz in stick root",
+      "behavior": "{ok:false, fehler:'kein .tar.gz gefunden'}; stick is synced and unmounted.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:437-443"
+      ]
+    },
+    {
+      "condition": "Archive does not contain www/index.html",
+      "behavior": "{ok:false, fehler:'www/index.html nicht im Archiv'}; live www untouched; tmp removed.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:459-460",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:474-475"
+      ]
+    },
+    {
+      "condition": "OSError or tarfile.TarError (corrupt archive, filter rejection, rename failure)",
+      "behavior": "{ok:false, fehler:'Entpacken: <error>'}; tmp removed. A failure after 'www -> www.alt' but before 'www.neu -> www' leaves no www directory.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:466-468",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:472-475"
+      ]
+    },
+    {
+      "condition": "Exceptions other than OSError/TarError (e.g. TypeError if the Python tarfile does not support the filter argument)",
+      "behavior": "Not caught in webapp_tauschen/update_einspielen; finally blocks still unmount and release the lock; the exception propagates to the HTTP handler.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:436-446",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:472-475"
+      ]
+    },
+    {
+      "condition": "Broken update installed",
+      "behavior": "Manual rollback documented: 'cd /usr/share/myboard-webgui && mv www www.kaputt && mv www.alt www'.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/README.md:69-73"
+      ]
+    }
+  ],
+  "used_by": [
+    {
+      "uc_or_module": "UC-016 Update the web GUI from a USB stick (GUI page 5 'Update App', key 1 = Ja)",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/www/index.html:98-107",
+        "recipes-gui/myboard-webgui/files/www/app.js:249-306",
+        "recipes-gui/myboard-webgui/files/www/app.js:470-471"
+      ]
+    },
+    {
+      "uc_or_module": "GET /api/usb polled every second while the Update page is shown",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/www/app.js:44",
+        "recipes-gui/myboard-webgui/files/www/app.js:260-280",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:510-511"
+      ]
+    }
+  ],
+  "tests": [],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "Only USB-attached disks qualify as update source; the internal CFast (SATA) is never used.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:411-414"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "An update package is a *.tar.gz in the root of the stick that contains www/index.html; the whole www directory is replaced (no merge).",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:26-28",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:437-468"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "Exactly one previous version is kept as www.alt for manual rollback.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:462-467",
+        "recipes-gui/myboard-webgui/README.md:67-73"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "Only one update may run at a time.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:419-424"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "The update can be triggered by anyone reaching the web server; there is no login (lab network only).",
+      "source": "doc",
+      "evidence": [
+        "recipes-gui/myboard-webgui/README.md:50-53",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-apache.conf:16"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "The update requires operator confirmation on the Update page (Ja/Nein, keys 1/2) and is only offered while a stick is detected.",
+      "source": "code",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/www/app.js:267-270",
+        "recipes-gui/myboard-webgui/files/www/app.js:282-283",
+        "recipes-gui/myboard-webgui/files/www/app.js:305-306"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "Update App",
+      "definition": "GUI page 5 asking 'Soll die Applikation wirklich ab USB-Stick upgedatet werden?'; triggers the web-app swap.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/www/index.html:98-107"
+      ]
+    },
+    {
+      "term": "www / www.neu / www.alt",
+      "definition": "Live web-app directory, staging name of the new version during the swap, and retained previous version.",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:26-28",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:461-468"
+      ]
+    },
+    {
+      "term": "Stick",
+      "definition": "USB mass-storage device carrying the update archive (API field 'stick').",
+      "evidence": [
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:17",
+        "recipes-gui/myboard-webgui/files/myboard-webgui-api.py:511"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UF015-01",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "business_rules[BR-005]",
+      "question": "Must update archives be authenticated (signature/checksum) and/or the endpoint protected before field use?",
+      "context": "Any client reaching /api/update can make the root service install whatever web app is on an attached stick; no signature or checksum is checked (myboard-webgui-api.py:449-468); README limits use to the closed lab network (README.md:50-53). See GAP-009.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Require a signed archive and authentication on /api/update",
+          "consequence": "Additional key management and build step."
+        },
+        {
+          "id": "B",
+          "text": "Accept lab-only risk and document it",
+          "consequence": "Not suitable for operation in a vehicle network."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "The web app runs in the operator kiosk next to softkeys acting on real train equipment."
+    },
+    {
+      "id": "Q-UF015-02",
+      "severity": "important",
+      "issue": "ASSUMPTION",
+      "field": "dependencies[2]",
+      "question": "Which Python version is shipped, and does its tarfile support extractall(filter='data')?",
+      "context": "The filter keyword exists only in recent Python releases (and security backports); the Python version of the build is not stated in the layer (GAP-006). If unsupported, a TypeError escapes the except clause (myboard-webgui-api.py:455,472).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Confirm Python >= 3.12 in the wrynose build",
+          "consequence": "No change needed."
+        },
+        {
+          "id": "B",
+          "text": "Add a fallback/explicit member validation",
+          "consequence": "Works on older Python too."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Verify against the build output (python3 recipe version) before release."
+    },
+    {
+      "id": "Q-UF015-03",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "algorithm[7]",
+      "question": "Is the short window without a www directory (between the two renames) and the non-atomic failure path acceptable?",
+      "context": "The swap uses two renames (myboard-webgui-api.py:467-468); a failure of the second rename leaves www missing until manual rollback (README.md:71-73). A symlink switch would be atomic.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Accept (rename is fast, same filesystem)",
+          "consequence": "Very small risk."
+        },
+        {
+          "id": "B",
+          "text": "Restore www.alt automatically on failure",
+          "consequence": "Self-healing update."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Cheap to implement; avoids a blank kiosk requiring shell access."
+    },
+    {
+      "id": "Q-UF015-04",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "algorithm[1]",
+      "question": "Which device should be used when the system itself runs from a USB stick (myboard-image-usb) or several USB disks are attached?",
+      "context": "usb_geraet() returns the first USB sd* in sort order (myboard-webgui-api.py:413-415); when booted from a USB stick (README.md:152-160) this may be the boot medium, and the stick is mounted read-write without options (line 432).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Exclude the device holding the running rootfs and mount read-only",
+          "consequence": "Robust device selection."
+        },
+        {
+          "id": "B",
+          "text": "Keep first-USB-disk rule",
+          "consequence": "Update may look on the wrong device."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Read-only mount is sufficient (archive is only read) and avoids touching the boot medium."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-gui/myboard-webgui/files/myboard-webgui-api.py",
+      "recipes-gui/myboard-webgui/files/myboard-webgui-api.service",
+      "recipes-gui/myboard-webgui/files/myboard-webgui-apache.conf",
+      "recipes-gui/myboard-webgui/files/www/app.js",
+      "recipes-gui/myboard-webgui/files/www/index.html",
+      "recipes-gui/myboard-webgui/README.md",
+      "recipes-gui/myboard-webgui/myboard-webgui_1.0.bb",
+      "README.md"
+    ],
+    "statements_total": 51,
+    "statements_with_evidence": 51
+  }
+}

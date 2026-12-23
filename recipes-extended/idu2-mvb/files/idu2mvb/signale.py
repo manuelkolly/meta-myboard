@@ -72,15 +72,29 @@ GANZZAHL = {"uint8": "B", "uint16": "H", "uint32": "I", "uint64": "Q",
 def ordnung(s):
     """Byte-Reihenfolge eines Signals fuer struct: ">" (big-endian, MVB)
     oder "<", wenn icn_datafields.Endianness LITTLE sagt (PdDb.abgleichen
-    traegt es ein, z. B. NC-XTimeDate von DIA1)."""
+    lernt es, Dienst.endian_uebernehmen traegt es ein, z. B. NC-XTimeDate
+    von DIA1)."""
     return "<" if s.get("endian") == "little" else ">"
 
 
+def endian_setzen(s, endian):
+    """Byte-Reihenfolge eines Signals setzen: "little" oder None
+    (big-endian wie am MVB)."""
+    if endian == "little":
+        s["endian"] = "little"
+    else:
+        s.pop("endian", None)
+
+
+# Datentypen, deren Bytes von der Byte-Reihenfolge abhaengen
+MIT_ORDNUNG = set(GANZZAHL) | {"float", "datetime"}
+
+
 def pd_wert(s, daten):
-    """Wert eines Signals aus den Portdaten (big-endian wie am MVB) als
-    (wert, wert_zeit, wert_text, roh) - fuer die Oberflaeche und das Setzen
-    (Quellen); in icn_datafields steht der Rohwert (value_text) - oder
-    None, wenn der Port dafuer zu kurz ist.
+    """Wert eines Signals aus den Portdaten (big-endian wie am MVB, ausser
+    Endianness LITTLE - ordnung) als (wert, wert_zeit, wert_text, roh) -
+    fuer die Oberflaeche und das Setzen (Quellen); in icn_datafields steht
+    der Rohwert (value_text) - oder None, wenn der Port dafuer zu kurz ist.
 
     bool: Bit bit % 8 in Byte byte + bit // 8, roh ist dieses Byte.
     uint8/16/32, int16: Ganzzahl. float: int16 * faktor (1000 Hex = 100 %).
@@ -100,10 +114,13 @@ def pd_wert(s, daten):
         return (struct.unpack(ordnung(s) + GANZZAHL[dt], roh)[0], None, None,
                 roh.hex(" "))
     if dt == "float":
-        return (struct.unpack(">h", roh)[0] * s["faktor"], None, None,
-                roh.hex(" "))
+        # roh ist ein int16, Byte-Reihenfolge wie bei value_text
+        return (struct.unpack(ordnung(s) + "h", roh)[0] * s["faktor"], None,
+                None, roh.hex(" "))
     if dt == "datetime":
-        sek, ticks = struct.unpack(">IH", roh)
+        # je Feld in der Byte-Reihenfolge des Signals: uint32 Sekunden,
+        # dann uint16 Ticks (bei big-endian wie bisher ">IH")
+        sek, ticks = struct.unpack(ordnung(s) + "IH", roh)
         zeit = datetime.datetime(1970, 1, 1) + datetime.timedelta(
             seconds=sek, microseconds=round(ticks * 1000000 / 65536))
         return (sek + ticks / 65536, zeit.strftime("%Y-%m-%d %H:%M:%S.%f"),
@@ -168,11 +185,12 @@ def pd_kodieren(s, wert, daten):
     if dt in GANZZAHL:
         roh = struct.pack(ordnung(s) + GANZZAHL[dt], int(wert))
     elif dt == "float":
-        roh = struct.pack(">h", round(float(wert) / s["faktor"]))
+        roh = struct.pack(ordnung(s) + "h", round(float(wert) / s["faktor"]))
     elif dt == "datetime":
         t = float(wert)
         sek = int(t)
-        roh = struct.pack(">IH", sek, min(0xFFFF, round((t - sek) * 65536)))
+        roh = struct.pack(ordnung(s) + "IH", sek,
+                          min(0xFFFF, round((t - sek) * 65536)))
     elif dt == "string":
         roh = str(wert).encode("latin-1")[:n].ljust(n, b"\0")
     else:

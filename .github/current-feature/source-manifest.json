@@ -1,0 +1,29 @@
+{
+  "files": [
+    "recipes-extended/idu2-mvb/files/42-idu2-mvb.rules",
+    "recipes-extended/idu2-mvb/files/README.md",
+    "recipes-extended/idu2-mvb/files/idu2-mvb.default",
+    "recipes-extended/idu2-mvb/files/idu2-mvb.py",
+    "recipes-extended/idu2-mvb/files/idu2-mvb.service",
+    "recipes-extended/idu2-mvb/files/idu2mvb/__init__.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/datenbank.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/dds.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/dienst.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/journal.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/optionen.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/prozessdaten.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/quellen.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/rolle.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/signale.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/softkeys.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/steuerung.py",
+    "recipes-extended/idu2-mvb/files/idu2mvb/treiber.py",
+    "recipes-extended/idu2-mvb/files/mvbtrak2tsv.py",
+    "recipes-extended/idu2-mvb/files/quellen.conf",
+    "recipes-extended/idu2-mvb/idu2-mvb_1.0.bb"
+  ],
+  "count": 21,
+  "excludedCount": 153,
+  "directoryCount": 77,
+  "scannedAt": "2026-12-21T14:32:52.082Z"
+}

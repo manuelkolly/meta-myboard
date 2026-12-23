@@ -1,0 +1,648 @@
+{
+  "schema_version": "1.0",
+  "id": "UC-018",
+  "title": "Receive a continuous data stream over TCP and store its history",
+  "status": "draft",
+  "priority": "medium",
+  "summary": "The C service streamd listens on TCP port 9100 (all interfaces) for up to 8 persistent sender connections. Every non-empty line is one value: it is time-stamped with the board's local time (ms), written atomically to the RAM file /run/myboard-stream/latest.txt and buffered for MariaDB. Buffered values are written as one multi-row INSERT into icn.werte at most 60 times per second (or earlier when 1000 values are pending); the table is trimmed to the newest 100000 ids about every 60 s. While MariaDB is unavailable, up to 2000 values are kept and reconnection is attempted at most once per second.",
+  "actors": [
+    {
+      "name": "External sending device (TCP client)",
+      "type": "external",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:8-12"
+      ]
+    },
+    {
+      "name": "streamd.service (systemd service, user streamd)",
+      "type": "system",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.service:14-21",
+        "recipes-httpd/streamd/streamd.bb:19-28"
+      ]
+    },
+    {
+      "name": "MariaDB (database icn)",
+      "type": "system",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:66-68",
+        "recipes-httpd/streamd/files/streamd.c:124-157"
+      ]
+    }
+  ],
+  "trigger": {
+    "description": "A sender connects to TCP port 9100 and sends newline-terminated lines over a persistent connection.",
+    "evidence": [
+      "recipes-httpd/streamd/files/streamd.c:8-12",
+      "recipes-httpd/streamd/files/streamd.service:15-16",
+      "recipes-httpd/streamd/files/streamd.c:298-313"
+    ]
+  },
+  "preconditions": [
+    {
+      "text": "streamd is installed in the image and its service is enabled; it starts after network, php-fpm, mysqld and myboard-db-setup (Wants mysqld.service and myboard-db-setup.service).",
+      "evidence": [
+        "recipes-extended/images/myboard-image.bb:66-70",
+        "recipes-httpd/streamd/streamd.bb:21-22",
+        "recipes-httpd/streamd/files/streamd.service:3-12",
+        "recipes-httpd/streamd/files/streamd.service:31-32"
+      ]
+    },
+    {
+      "text": "Table icn.werte and DB user 'streamd'@'localhost' (unix_socket, SELECT/INSERT/DELETE on icn.werte) exist (db-setup.sql, UC-020).",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:33-39",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:106-110",
+        "recipes-httpd/streamd/streamd.bb:30-31"
+      ]
+    },
+    {
+      "text": "systemd provides the runtime directory /run/myboard-stream (mode 0755) for latest.txt.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.service:23-26",
+        "recipes-httpd/streamd/files/streamd.c:62-65"
+      ]
+    }
+  ],
+  "main_flow": [
+    {
+      "step": 1,
+      "actor": "streamd.service",
+      "action": "Start '/usr/bin/streamd 9100 60' as user streamd.",
+      "system_response": "Validates rate 1..1000, allocates the SQL buffer, initialises libmariadb, tries a first DB connection, binds TCP INADDR_ANY:9100 with SO_REUSEADDR, listens (backlog 8) and logs 'lausche auf Port ...'.",
+      "components": [
+        "recipes-httpd/streamd/files/streamd.c:main",
+        "recipes-httpd/streamd/files/streamd.c:db_verbinden"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.service:16-19",
+        "recipes-httpd/streamd/files/streamd.c:215-260"
+      ]
+    },
+    {
+      "step": 2,
+      "actor": "streamd",
+      "action": "Connect to MariaDB: options read from my.cnf groups [client]/[streamd], charset utf8mb4, connect timeout 5 s, user NULL (= Linux user streamd via unix_socket), database icn.",
+      "system_response": "Logs 'mit Datenbank icn verbunden (MariaDB <version>)'.",
+      "components": [
+        "recipes-httpd/streamd/files/streamd.c:db_verbinden"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:124-157",
+        "recipes-httpd/streamd/files/streamd.c:25-27",
+        "recipes-httpd/myboard-lamp/files/myboard.cnf:17-18"
+      ]
+    },
+    {
+      "step": 3,
+      "actor": "External sending device",
+      "action": "Opens a TCP connection to port 9100.",
+      "system_response": "Connection is accepted into a free slot (max 8), TCP_NODELAY set, line buffer reset.",
+      "components": [
+        "recipes-httpd/streamd/files/streamd.c:main"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:55",
+        "recipes-httpd/streamd/files/streamd.c:297-313"
+      ]
+    },
+    {
+      "step": 4,
+      "actor": "External sending device",
+      "action": "Sends a line terminated by '\\n'.",
+      "system_response": "Bytes are read in chunks of up to 8192; per connection a line buffer collects characters; trailing '\\r' and spaces are stripped; empty lines are ignored.",
+      "components": [
+        "recipes-httpd/streamd/files/streamd.c:main"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:315-339",
+        "recipes-httpd/streamd/files/streamd.c:57"
+      ]
+    },
+    {
+      "step": 5,
+      "actor": "streamd",
+      "action": "Time-stamp the value with CLOCK_REALTIME in local time 'YYYY-MM-DD HH:MM:SS.mmm' and replace latest.txt atomically (write latest.txt.neu, then rename).",
+      "system_response": "/run/myboard-stream/latest.txt contains '<timestamp>\\t<value>\\n'; received counter incremented.",
+      "components": [
+        "recipes-httpd/streamd/files/streamd.c:zeitstempel",
+        "recipes-httpd/streamd/files/streamd.c:latest_schreiben"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:85-115",
+        "recipes-httpd/streamd/files/streamd.c:340-343"
+      ]
+    },
+    {
+      "step": 6,
+      "actor": "streamd",
+      "action": "Append timestamp and value (max 1023 chars) to the pending buffer (max 2000 entries).",
+      "system_response": "Value pending for the next DB transaction.",
+      "components": [
+        "recipes-httpd/streamd/files/streamd.c:main"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:345-358",
+        "recipes-httpd/streamd/files/streamd.c:71"
+      ]
+    },
+    {
+      "step": 7,
+      "actor": "streamd",
+      "action": "When 1/rate s (16.7 ms at 60/s) has passed since the last flush or at least 1000 values are pending, build one multi-row 'INSERT INTO werte (zeit, wert) VALUES ...' with values escaped by mysql_real_escape_string and execute it.",
+      "system_response": "On success the pending buffer is emptied; one transaction per flush (InnoDB, flush log at each commit).",
+      "components": [
+        "recipes-httpd/streamd/files/streamd.c:db_schreiben",
+        "recipes-httpd/streamd/files/streamd.c:main"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:167-191",
+        "recipes-httpd/streamd/files/streamd.c:372-379",
+        "recipes-httpd/streamd/files/streamd.c:223",
+        "recipes-httpd/streamd/files/streamd.c:282-289",
+        "recipes-httpd/myboard-lamp/files/myboard.cnf:32-34"
+      ]
+    },
+    {
+      "step": 8,
+      "actor": "streamd",
+      "action": "Every 60 s read MAX(id) of werte and delete rows with id <= MAX(id) - 100000.",
+      "system_response": "icn.werte behaves as a ring buffer of about 100000 rows.",
+      "components": [
+        "recipes-httpd/streamd/files/streamd.c:db_kuerzen"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:69-70",
+        "recipes-httpd/streamd/files/streamd.c:193-213",
+        "recipes-httpd/streamd/files/streamd.c:380-383"
+      ]
+    }
+  ],
+  "alternative_flows": [
+    {
+      "id": "A1",
+      "condition": "Several senders are connected at the same time (up to 8).",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "streamd",
+          "action": "Each connection has its own line buffer; values of all senders go into the same latest.txt and werte table without sender identification.",
+          "system_response": "latest.txt shows the last value of any sender; werte rows have no source column.",
+          "components": [
+            "recipes-httpd/streamd/files/streamd.c:main"
+          ],
+          "evidence": [
+            "recipes-httpd/streamd/files/streamd.c:11-12",
+            "recipes-httpd/streamd/files/streamd.c:262-264",
+            "recipes-httpd/myboard-lamp/files/db-setup.sql:34-39"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:11-12"
+      ]
+    },
+    {
+      "id": "A2",
+      "condition": "Service receives SIGTERM/SIGINT.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "streamd",
+          "action": "Main loop ends; reconnect throttle is reset and one final INSERT of pending values is attempted; DB, client and listen sockets are closed.",
+          "system_response": "Logs 'beendet, <n> Werte empfangen', exit 0. Restart=always restarts the service after 2 s if it stops.",
+          "components": [
+            "recipes-httpd/streamd/files/streamd.c:main"
+          ],
+          "evidence": [
+            "recipes-httpd/streamd/files/streamd.c:225-226",
+            "recipes-httpd/streamd/files/streamd.c:386-398",
+            "recipes-httpd/streamd/files/streamd.service:20-21"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:386-398"
+      ]
+    },
+    {
+      "id": "A3",
+      "condition": "Sender closes the connection with an unterminated last line.",
+      "steps": [
+        {
+          "step": 1,
+          "actor": "streamd",
+          "action": "read() returns 0; the socket is closed and the slot freed; the partial line is discarded.",
+          "system_response": "No value stored for the unterminated rest.",
+          "components": [
+            "recipes-httpd/streamd/files/streamd.c:main"
+          ],
+          "evidence": [
+            "recipes-httpd/streamd/files/streamd.c:321-327"
+          ]
+        }
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:321-327"
+      ]
+    }
+  ],
+  "error_flows": [
+    {
+      "id": "E1",
+      "condition": "MariaDB not reachable at connect time.",
+      "handling": "Error logged once ('Werte bleiben gepuffert, neuer Versuch jede Sekunde'); next connect attempt not before 1 s; values remain pending.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:128-129",
+        "recipes-httpd/streamd/files/streamd.c:142-150",
+        "recipes-httpd/streamd/files/streamd.c:72"
+      ]
+    },
+    {
+      "id": "E2",
+      "condition": "INSERT fails (any error).",
+      "handling": "Error logged, connection closed, reconnect after >= 1 s; the whole batch is kept and retried. No distinction between transient and permanent (data) errors.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:185-189",
+        "recipes-httpd/streamd/files/streamd.c:159-165",
+        "recipes-httpd/streamd/files/streamd.c:376-378"
+      ]
+    },
+    {
+      "id": "E3",
+      "condition": "Pending buffer full (2000 values, DB unavailable for a longer time).",
+      "handling": "New values only update latest.txt and are not stored in the DB; a message is logged for the 1st, 1001st, ... dropped value.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:349-362"
+      ]
+    },
+    {
+      "id": "E4",
+      "condition": "More than 8 simultaneous senders.",
+      "handling": "Additional connection is accepted and immediately closed.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:299-305"
+      ]
+    },
+    {
+      "id": "E5",
+      "condition": "Line longer than 1023 characters.",
+      "handling": "Characters beyond the buffer are silently dropped until the newline (truncation).",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:365-368"
+      ]
+    },
+    {
+      "id": "E6",
+      "condition": "latest.txt.neu cannot be created.",
+      "handling": "latest.txt update silently skipped; DB buffering continues.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:109-111"
+      ]
+    },
+    {
+      "id": "E7",
+      "condition": "Rate argument outside 1..1000, SQL buffer allocation/library init, socket, bind or listen failure, or poll error.",
+      "handling": "Exit code 2 (rate) or 1 (init/socket/bind/listen); poll error ends the loop. systemd restarts the service (Restart=always, 2 s).",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:219-222",
+        "recipes-httpd/streamd/files/streamd.c:231-258",
+        "recipes-httpd/streamd/files/streamd.c:290-295",
+        "recipes-httpd/streamd/files/streamd.service:20-21"
+      ]
+    },
+    {
+      "id": "E8",
+      "condition": "Trimming query fails.",
+      "handling": "Error of DELETE is logged; SELECT failure is ignored silently; retried after the next 60 s.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:198-212"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "text": "/run/myboard-stream/latest.txt (tmpfs) always holds the most recent received value with its receive timestamp.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:16-18",
+        "recipes-httpd/streamd/files/streamd.c:103-115"
+      ]
+    },
+    {
+      "text": "icn.werte contains the value history (zeit DATETIME(3), wert VARCHAR(1024)), limited to about 100000 rows; on power loss at most the values of the last ~17 ms are missing according to the source comment.",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:33-39",
+        "recipes-httpd/streamd/files/streamd.c:19-23"
+      ]
+    }
+  ],
+  "business_rules": [
+    {
+      "id": "BR-001",
+      "rule": "One non-empty line = one value; trailing CR and spaces are removed; empty lines are ignored.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:11",
+        "recipes-httpd/streamd/files/streamd.c:331-339"
+      ]
+    },
+    {
+      "id": "BR-002",
+      "rule": "The timestamp is the board's receive time (local time zone, millisecond resolution), not a sender time.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:85-101",
+        "recipes-extended/images/myboard-image.bb:152-156"
+      ]
+    },
+    {
+      "id": "BR-003",
+      "rule": "DB writes are batched: at most 'rate' (default 60, allowed 1..1000) transactions per second, earlier flush at 1000 pending values.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:54",
+        "recipes-httpd/streamd/files/streamd.c:217-223",
+        "recipes-httpd/streamd/files/streamd.c:374-375",
+        "recipes-httpd/streamd/files/streamd.service:15-16"
+      ]
+    },
+    {
+      "id": "BR-004",
+      "rule": "History retention: about 100000 newest ids in icn.werte (fixed constant), trimmed every 60 s.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:69-70",
+        "recipes-httpd/streamd/files/streamd.c:206-210"
+      ]
+    },
+    {
+      "id": "BR-005",
+      "rule": "At most 8 simultaneous senders; at most 2000 values buffered for the DB.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:55",
+        "recipes-httpd/streamd/files/streamd.c:71"
+      ]
+    },
+    {
+      "id": "BR-006",
+      "rule": "Port 9000 must not be used because php-fpm listens there; streamd uses 9100.",
+      "source": "code",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:50-53",
+        "recipes-httpd/streamd/files/streamd.service:4-7"
+      ]
+    },
+    {
+      "id": "BR-007",
+      "rule": "latest.txt lives in RAM to avoid one flash write per value on the CFast.",
+      "source": "config",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.service:23-26"
+      ]
+    }
+  ],
+  "data": [
+    {
+      "name": "icn.werte",
+      "store_or_interface": "DS-006",
+      "access": "read-write",
+      "fields": [
+        "id",
+        "zeit",
+        "wert"
+      ],
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:34-39",
+        "recipes-httpd/streamd/files/streamd.c:178",
+        "recipes-httpd/streamd/files/streamd.c:198",
+        "recipes-httpd/streamd/files/streamd.c:209"
+      ]
+    },
+    {
+      "name": "/run/myboard-stream/latest.txt",
+      "store_or_interface": "DS-013",
+      "access": "write",
+      "fields": [
+        "timestamp",
+        "value"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:64",
+        "recipes-httpd/streamd/files/streamd.c:112"
+      ]
+    },
+    {
+      "name": "TCP line stream",
+      "store_or_interface": "IF-010",
+      "access": "read",
+      "fields": [
+        "line (max 1023 chars)"
+      ],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:53-57",
+        "recipes-httpd/streamd/files/streamd.c:246-255"
+      ]
+    },
+    {
+      "name": "MariaDB unix socket connection as user streamd",
+      "store_or_interface": "IF-011",
+      "access": "read-write",
+      "fields": [],
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:141-142",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:109-110"
+      ]
+    }
+  ],
+  "interfaces_used": [
+    "IF-010",
+    "IF-011",
+    "IF-019"
+  ],
+  "modules": [
+    "MOD-018",
+    "MOD-016"
+  ],
+  "related_ufs": [
+    "UF-020"
+  ],
+  "non_functional": [
+    {
+      "aspect": "Throughput / latency",
+      "observation": "Designed for up to 100 values/s; poll timeout 100 ms idle or until the next flush; DB write latency about 1/rate s.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:16-23",
+        "recipes-httpd/streamd/files/streamd.c:282-289"
+      ]
+    },
+    {
+      "aspect": "Durability",
+      "observation": "InnoDB with innodb_flush_log_at_trx_commit = 1: each batch transaction is durable on the CFast; latest.txt is volatile (tmpfs).",
+      "evidence": [
+        "recipes-httpd/myboard-lamp/files/myboard.cnf:28-34",
+        "recipes-httpd/streamd/files/streamd.service:23-26"
+      ]
+    },
+    {
+      "aspect": "Security",
+      "observation": "Port 9100 is bound on all interfaces without authentication or sender identification; the image contains iptables but the layer ships no firewall rules. The service itself runs as unprivileged user streamd with DB rights limited to icn.werte; SQL values are escaped.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:249",
+        "recipes-extended/images/myboard-image.bb:178",
+        "recipes-httpd/streamd/streamd.bb:24-28",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:110",
+        "recipes-httpd/streamd/files/streamd.c:181"
+      ]
+    },
+    {
+      "aspect": "Availability",
+      "observation": "Restart=always with 2 s delay; runs without DB and reconnects at most once per second.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.service:20-21",
+        "recipes-httpd/streamd/files/streamd.c:72"
+      ]
+    }
+  ],
+  "glossary_terms": [
+    {
+      "term": "Datenstrom",
+      "definition": "Continuous sequence of newline-separated values sent by an external device over a persistent TCP connection (or via HTTP POST, UC-019).",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:1",
+        "recipes-httpd/streamd/streamd.bb:2-5"
+      ]
+    },
+    {
+      "term": "Wert / werte",
+      "definition": "One received line (value) and the MariaDB table holding the value history with receive time.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:11",
+        "recipes-httpd/myboard-lamp/files/db-setup.sql:33-39"
+      ]
+    },
+    {
+      "term": "latest.txt",
+      "definition": "File holding only the most recently received value with timestamp, used by the display.",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:17-18"
+      ]
+    },
+    {
+      "term": "Transaktionen pro Sekunde",
+      "definition": "Maximum number of batched INSERT transactions per second (default 60).",
+      "evidence": [
+        "recipes-httpd/streamd/files/streamd.c:14",
+        "recipes-httpd/streamd/files/streamd.service:15"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "Q-UC018-01",
+      "severity": "critical",
+      "issue": "MISSING",
+      "field": "actors / business purpose",
+      "question": "Which real device sends the data stream, what does a value represent (format, unit, rate) and who consumes the history besides the display page?",
+      "context": "Code and comments only show a test sender (nc with 'Wert <ms>') and treat values as opaque text up to 1023 chars; no sender identification or parsing exists.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Lab/demo feature for throughput tests",
+          "consequence": "Can be specified as optional diagnostic feature."
+        },
+        {
+          "id": "B",
+          "text": "Productive interface to a named device",
+          "consequence": "Value format, sender identity, rate and retention must be specified."
+        }
+      ],
+      "recommendation": "A",
+      "recommendation_reason": "Only test senders are documented (streamd.c:8-9, upload.php:7-11); confirm with product owner."
+    },
+    {
+      "id": "Q-UC018-02",
+      "severity": "important",
+      "issue": "AMBIGUITY",
+      "field": "error_flows.E2",
+      "question": "Should a batch that fails with a permanent data error (e.g. a value rejected by MariaDB) be dropped instead of being retried forever?",
+      "context": "Any INSERT error keeps the whole batch (streamd.c:185-189, 376-378); if the error is permanent the buffer fills to 2000 and all further values only reach latest.txt. Whether MariaDB rejects e.g. invalid UTF-8 depends on sql_mode, which the layer does not set (myboard.cnf:20-34).",
+      "options": [
+        {
+          "id": "A",
+          "text": "Keep current retry-forever behaviour",
+          "consequence": "Risk of permanent DB history stall after one bad line."
+        },
+        {
+          "id": "B",
+          "text": "Drop/split failing batch after N retries or on non-connection errors",
+          "consequence": "History stays available; single bad values lost."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Prevents a single malformed line from blocking the history; needs confirmation and test."
+    },
+    {
+      "id": "Q-UC018-03",
+      "severity": "important",
+      "issue": "MISSING",
+      "field": "non_functional.Security",
+      "question": "Is unauthenticated TCP 9100 on all interfaces (Betriebsnetz X2 and Entwicklungsnetz X3) acceptable in the field?",
+      "context": "bind INADDR_ANY (streamd.c:249); no firewall rules in the layer; see GAP-009.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Lab only, disable streamd in field images",
+          "consequence": "Remove from IMAGE_INSTALL for field builds."
+        },
+        {
+          "id": "B",
+          "text": "Restrict to one interface / firewall",
+          "consequence": "Configuration change, documented network requirement."
+        },
+        {
+          "id": "C",
+          "text": "Accept as is",
+          "consequence": "Anyone on the network can inject values."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Keeps functionality while limiting exposure; decision belongs to security owner."
+    },
+    {
+      "id": "Q-UC018-04",
+      "severity": "informational",
+      "issue": "AMBIGUITY",
+      "field": "alternative_flows.A3",
+      "question": "Should an unterminated last line be stored when a sender disconnects (upload.php does store it, streamd discards it)?",
+      "context": "streamd.c:321-327 discards rest; upload.php:97-100 explicitly keeps the rest.",
+      "options": [
+        {
+          "id": "A",
+          "text": "Discard (current)",
+          "consequence": "Last value lost if sender omits newline."
+        },
+        {
+          "id": "B",
+          "text": "Store the rest on disconnect",
+          "consequence": "Consistent with upload.php."
+        }
+      ],
+      "recommendation": "B",
+      "recommendation_reason": "Consistency between the two intake paths of the same data stream."
+    }
+  ],
+  "evidence_coverage": {
+    "files_read": [
+      "recipes-httpd/streamd/files/streamd.c",
+      "recipes-httpd/streamd/files/streamd.service",
+      "recipes-httpd/streamd/streamd.bb",
+      "recipes-httpd/myboard-lamp/files/db-setup.sql",
+      "recipes-httpd/myboard-lamp/files/myboard.cnf",
+      "recipes-httpd/myboard-web/files/upload.php",
+      "recipes-extended/images/myboard-image.bb"
+    ],
+    "statements_total": 50,
+    "statements_with_evidence": 50
+  }
+}

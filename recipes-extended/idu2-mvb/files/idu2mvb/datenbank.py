@@ -23,7 +23,7 @@ import threading
 import time
 
 from .journal import log
-from .signale import value_text
+from .signale import endian_setzen, value_text
 
 
 def db_verbinden(pymysql, sock, autocommit=False):
@@ -71,22 +71,43 @@ class PdDb:
     alle Signale der Rolle ab: bekannter Wert oder NULL - Testwerte aus dem
     Export verschwinden so.
 
+    Byte-Reihenfolge (Endianness): der Thread arbeitet auf eigenen Kopien
+    der Signale und aendert die der Hauptschleife nie. Was abgleichen neu
+    lernt, geht ueber endian_neu an die Hauptschleife
+    (Dienst.endian_uebernehmen); die kodiert gesendete Werte neu und gibt
+    die Umstellung ueber die Warteschlange zurueck (endian_setzen) - vor
+    den neu kodierten Portdaten, so liest der Thread alte Daten in der
+    alten und neue in der neuen Reihenfolge.
+
+    in_db liest auch PdVonDb (in_db_kopie); geaendert wird es nur unter
+    lock.
+
     Eigener Thread wie DdsDb: die Hauptschleife reicht die Portdaten nur
     weiter (melden). Ist MariaDB nicht erreichbar, fuehrt der Thread nur den
     Stand im Speicher nach."""
 
     WARTEN = 5
     BUENDEL = 0.02
+    # Eintraege der Warteschlange, die keine Lesung eines Ports sind
+    STEUERUNG = ("app", "halten", "endian")
 
     def __init__(self, sock, signale):
         self.sock = sock
-        self.signale = signale
+        # eigene Kopien: "endian" stellt der Thread nur hier um
+        self.signale = [dict(s) for s in signale]
         self.je_port = {}
-        for s in signale:
+        self.je_name = {}
+        for s in self.signale:
             self.je_port.setdefault(s["port"], []).append(s)
+            self.je_name.setdefault(s["name"], []).append(s)
+        # zuletzt aus Endianness gelernt und an die Hauptschleife gemeldet:
+        # Name -> "little" oder None
+        self.gelernt = {s["name"]: s.get("endian") for s in self.signale}
+        self.endian_neu = queue.SimpleQueue()   # (Name, "little"/None)
         self.eingang = queue.Queue(maxsize=50000)
         self.werte = {}         # Name -> Value-Text, Stand am Bus
         self.in_db = {}         # gesendete Signale: Name -> Value in der Tabelle
+        self.lock = threading.Lock()    # fuer in_db (liest PdVonDb)
         self.gehalten = set()   # gesendete Signale, die auf ihr Bild warten
         self.geschrieben = 0
         self.zusammengefasst = 0
@@ -117,6 +138,33 @@ class PdDb:
         so lange nicht mit dem alten Stand ueberschreiben."""
         self.rein(("halten", name, an))
 
+    def endian_abholen(self):
+        """Hauptschleife: neu gelernte Byte-Reihenfolgen
+        {Name: "little" oder None}."""
+        neu = {}
+        while True:
+            try:
+                name, endian = self.endian_neu.get_nowait()
+            except queue.Empty:
+                return neu
+            neu[name] = endian
+
+    def endian_setzen(self, name, endian):
+        """Hauptschleife: die Signale dort sind umgestellt - ab hier in der
+        Warteschlange gilt endian auch fuer die Kopien des Threads. False,
+        wenn die Warteschlange voll ist (dann nichts umstellen und spaeter
+        noch einmal)."""
+        try:
+            self.eingang.put_nowait(("endian", name, endian))
+        except queue.Full:
+            return False
+        return True
+
+    def in_db_kopie(self):
+        """Stand von in_db fuer einen anderen Thread (PdVonDb)."""
+        with self.lock:
+            return dict(self.in_db)
+
     def rein(self, eintrag):
         try:
             self.eingang.put_nowait(eintrag)
@@ -145,12 +193,16 @@ class PdDb:
         while True:
             buendel = self.buendel()
             letzte = {e[0]: i for i, e in enumerate(buendel)
-                      if e[0] not in ("app", "halten")}
+                      if e[0] not in self.STEUERUNG}
             geaendert, gelesen, fehler = {}, 0, None
             # Stand im Speicher: immer, auch ohne MariaDB
             for i, e in enumerate(buendel):
                 if e[0] == "app":
-                    self.in_db[e[1]] = e[2]
+                    with self.lock:
+                        self.in_db[e[1]] = e[2]
+                elif e[0] == "endian":
+                    for s in self.je_name.get(e[1], ()):
+                        endian_setzen(s, e[2])
                 elif e[0] == "halten":
                     if e[2]:
                         self.gehalten.add(e[1])
@@ -226,7 +278,8 @@ class PdDb:
                 # 0 Zeilen: die Applikation hat inzwischen geschrieben -
                 # PdVonDb meldet ihren Wert, die Hauptschleife sendet ihn
                 if c.execute(SQL_ICN_SOURCE, (text, name, alt)):
-                    self.in_db[name] = text
+                    with self.lock:
+                        self.in_db[name] = text
 
     def trennen(self):
         if self.db is not None:
@@ -239,29 +292,35 @@ class PdDb:
     def abgleichen(self):
         """Value aller Signale der Rolle, die in icn_datafields stehen:
         bekannter Wert oder NULL. Dabei die Byte-Reihenfolge aus Endianness
-        uebernehmen (LITTLE -> s["endian"], sonst big-endian wie am MVB);
-        der erste Wert eines solchen Signals kann noch big-endian gelesen
-        sein und wird mit der naechsten Aenderung richtig."""
+        lernen (LITTLE -> "little", sonst big-endian wie am MVB): jede
+        Aenderung geht an die Hauptschleife (endian_neu), umgestellt wird
+        erst mit ihrer Antwort in der Warteschlange (siehe oben). Die
+        Werte hier sind noch in der alten Reihenfolge gelesen - so, wie die
+        Portdaten bis dahin kodiert sind; ein gelesenes Signal wird mit der
+        ersten Lesung nach der Umstellung richtig."""
         with self.db.cursor() as c:
             c.execute("SELECT Name, Endianness FROM icn_datafields")
             reihe = {r[0]: str(r[1] or "").strip().upper() for r in c.fetchall()}
             da = set(reihe)
-            for s in self.signale:
-                if reihe.get(s["name"], "").startswith("LITTLE"):
-                    if s.get("endian") != "little":
-                        log("%s: Endianness LITTLE laut icn_datafields"
-                            % s["name"])
-                    s["endian"] = "little"
-                else:
-                    s.pop("endian", None)
+            for name, alt in self.gelernt.items():
+                neu = ("little" if reihe.get(name, "").startswith("LITTLE")
+                       else None)
+                if neu == alt:
+                    continue
+                log("%s: Endianness %s laut icn_datafields"
+                    % (name, "LITTLE" if neu else "nicht mehr LITTLE"))
+                self.gelernt[name] = neu
+                self.endian_neu.put((name, neu))
             werte = {s["name"]: self.werte.get(s["name"]) for s in self.signale
                      if s["name"] in da}
             if werte:
                 c.execute(*sql_values(werte))
         fehlen = sorted(s["name"] for s in self.signale if s["name"] not in da
                         and s["datentyp"] != "string")
-        self.in_db = {s["name"]: werte[s["name"]] for s in self.signale
-                      if s["richtung"] == "schreiben" and s["name"] in werte}
+        in_db = {s["name"]: werte[s["name"]] for s in self.signale
+                 if s["richtung"] == "schreiben" and s["name"] in werte}
+        with self.lock:
+            self.in_db = in_db
         log("MariaDB: icn_datafields.Value abgeglichen, %d Signale der Rolle%s"
             % (len(werte), "; fehlen in icn_datafields (nicht geschrieben): "
                + ", ".join(fehlen) if fehlen else ""))
@@ -294,12 +353,17 @@ class PdVonDb:
         self.signale = {s["name"]: s for s in signale}
         self.pd_db = pd_db
         self.takt = takt
-        ports = ", ".join(str(p) for p in sorted({s["port"] for s in signale}))
+        # Ports als Parameter; ohne Port gaebe es "Frame IN ()" - ein
+        # Syntaxfehler, und der Thread verbaende sich ewig neu
+        self.ports = tuple(sorted({s["port"] for s in signale}))
+        if not self.ports:
+            raise ValueError("PdVonDb ohne gesendete Signale")
+        frames = ", ".join(["%s"] * len(self.ports))
         self.sql_summe = (
             "SELECT BIT_XOR(CRC32(CONCAT_WS('|', Name, IFNULL(Value, 'N')))) "
-            "FROM icn_datafields WHERE Frame IN (%s)" % ports)
+            "FROM icn_datafields WHERE Frame IN (%s)" % frames)
         self.sql_zeilen = ("SELECT Name, Value FROM icn_datafields "
-                           "WHERE Frame IN (%s)" % ports)
+                           "WHERE Frame IN (%s)" % frames)
         self.werte = queue.SimpleQueue()    # (Signal, Value)
         self.fd, self.wecker = os.pipe()
         os.set_blocking(self.fd, False)
@@ -341,15 +405,17 @@ class PdVonDb:
                     db = db_verbinden(self.pd_db.pymysql, self.sock,
                                       autocommit=True)
                 with db.cursor() as c:
-                    c.execute(self.sql_summe)
+                    c.execute(self.sql_summe, self.ports)
                     neu = c.fetchone()[0]
                     voll = (nochmal or neu != summe
                             or time.monotonic() - voll_um >= self.WIEDER)
                     if voll:
-                        vorher = dict(self.pd_db.in_db)
-                        c.execute(self.sql_zeilen)
+                        # Kopien unter PdDb.lock: abgleichen ersetzt in_db
+                        # im Thread von PdDb
+                        vorher = self.pd_db.in_db_kopie()
+                        c.execute(self.sql_zeilen, self.ports)
                         zeilen = c.fetchall()
-                        nachher = self.pd_db.in_db
+                        nachher = self.pd_db.in_db_kopie()
                 self.abfragen += 1
                 if gestoert:
                     log("MariaDB (Werte der Applikation) wieder erreichbar")
