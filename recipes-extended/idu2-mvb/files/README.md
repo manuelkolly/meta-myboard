@@ -154,7 +154,10 @@ Journal) — nie für alle offen. Zusätzlich prüft der Dienst bei jeder
 Verbindung den Absender (`SO_PEERCRED`): root, Gruppe des Prozesses, die
 Gruppen des Benutzers laut `/etc/group` oder die Zusatzgruppen des
 laufenden Prozesses; sonst `{"ok": false, "fehler": "nicht berechtigt"}`
-und Trennen. `myboard-webgui-api` läuft als root und braucht nichts.
+und Trennen. `myboard-webgui-api` läuft als root und braucht nichts. PHP
+(php-fpm, Pool `[www]`) läuft als `nobody` mit der Gruppe `idu2-mvb`
+(`recipes-php/php/php_%.bbappend`) — die Applikation kann den Socket also
+direkt benutzen.
 
 Einen Client, der nicht als root läuft, nimmt man in die Gruppe auf —
 entweder in seinem Unit (Drop-in, `systemctl edit <dienst>`):
